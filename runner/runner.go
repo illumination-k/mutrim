@@ -543,11 +543,11 @@ func suspicion(names []string) string {
 // parent is the test that runs name as a subtest; empty for a top-level
 // test.
 func parent(name string) string {
-	i := strings.LastIndex(name, "/")
-	if i < 0 {
+	before, _, found := strings.CutLast(name, "/")
+	if !found {
 		return ""
 	}
-	return name[:i]
+	return before
 }
 
 // rows picks the rows of the report from the tests a run started: the

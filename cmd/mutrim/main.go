@@ -1101,7 +1101,7 @@ func shardEnv() (index, total int, err error) {
 		}
 	}
 	if f := os.Getenv("TEST_SHARD_STATUS_FILE"); f != "" {
-		if err := os.WriteFile(filepath.Clean(f), nil, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Clean(f), nil, 0o600); err != nil { //nolint:gosec // Bazel names the file the protocol has the test touch
 			return 0, 0, err
 		}
 	}
@@ -1146,7 +1146,7 @@ func writeJSON(path string, stdout io.Writer, v any) error {
 	}
 	buf.WriteByte('\n')
 	if path != "" {
-		return os.WriteFile(filepath.Clean(path), buf.Bytes(), 0o600)
+		return os.WriteFile(filepath.Clean(path), buf.Bytes(), 0o600) //nolint:gosec // the output the user names on the command line
 	}
 	_, err := stdout.Write(buf.Bytes())
 	return err

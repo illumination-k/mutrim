@@ -1,6 +1,6 @@
 module github.com/illumination-k/mutrim
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/bazelbuild/rules_go v0.63.0
