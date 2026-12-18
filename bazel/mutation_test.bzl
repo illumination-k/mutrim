@@ -538,7 +538,8 @@ def mutation_test(
             of go_test), for the `concurrency` operator.
         jobs: test processes each shard runs at once (`mutrim run -jobs`);
             unset is GOMAXPROCS. Bazel counts a test as one CPU, so pair it
-            with `tags = ["cpu:N"]` when many mutation tests run together.
+            with `tags = ["cpu:N"]` when many mutation tests run together;
+            only the runner test takes that tag.
         min_timeout: floor of the derived per-mutant timeout, a Go duration
             such as `"2s"` (`mutrim run -min-timeout`); unset is 10s. Every
             looping mutant waits it out, so fast, self-contained tests run
@@ -551,6 +552,12 @@ def mutation_test(
     if len(embed) != 1:
         fail("mutation_test: embed must name exactly one go_library, got {}".format(embed))
     schemata = name + "_schemata"
+
+    # Bazel copies a target's tags onto its actions, so `cpu:N` on a target
+    # that only builds makes its compile, nogo and link wait for N free local
+    # slots at once, which a busy build with N slots never has.
+    build_kwargs = dict(kwargs)
+    build_kwargs["tags"] = [t for t in kwargs.get("tags", []) if not t.startswith("cpu:")]
     mutants = name + ".mutants.json"
     blocks = name + ".blocks.json"
     mutrim_schemata(
@@ -576,7 +583,7 @@ def mutation_test(
         embedsrcs = embedsrcs,
         env = env,
         race = "on" if race else "auto",
-        **kwargs
+        **build_kwargs
     )
     lib_srcs = schemata + "_srcs"
     native.filegroup(
@@ -598,7 +605,7 @@ def mutation_test(
             testonly = True,
             # Otherwise a `manual` mutation_test still has its relinks built
             # by every wildcard pattern.
-            tags = kwargs.get("tags", []),
+            tags = build_kwargs["tags"],
             visibility = ["//visibility:private"],
         )
         extra.append(":" + relinked)

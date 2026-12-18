@@ -16,8 +16,11 @@ run = [
 ]
 
 [tasks."test:bazel"]
-description = "Build everything and run the Bazel tests, including examples/"
-run = "bazel test //..."
+description = "Build everything and run the Bazel tests, including examples/; check a cpu:N tag reaches no build action"
+run = [
+  "bazel test //...",
+  "! bazel aquery 'mnemonic(\"GoCompilePkg|RunNogo|GoLink\", //examples/calc:all)' --output=text | grep -F 'cpu:'",
+]
 
 [tasks."ci:bazel"]
 description = "Run Bazel lint and test tasks"
