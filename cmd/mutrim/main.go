@@ -1146,7 +1146,7 @@ func writeJSON(path string, stdout io.Writer, v any) error {
 	}
 	buf.WriteByte('\n')
 	if path != "" {
-		return os.WriteFile(filepath.Clean(path), buf.Bytes(), 0o600)
+		return os.WriteFile(filepath.Clean(path), buf.Bytes(), 0o600) //nolint:gosec // the output the user names on the command line
 	}
 	_, err := stdout.Write(buf.Bytes())
 	return err

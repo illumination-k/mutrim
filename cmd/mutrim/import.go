@@ -77,7 +77,7 @@ func runImport(args []string, stdout, stderr io.Writer) error {
 		obs, err = ingest.CargoMutants(fs.Arg(0), stderr)
 	} else {
 		var data []byte
-		if data, err = os.ReadFile(filepath.Clean(fs.Arg(0))); err != nil {
+		if data, err = os.ReadFile(filepath.Clean(fs.Arg(0))); err != nil { //nolint:gosec // the report the user names on the command line
 			return err
 		}
 		obs, err = importFile(tool, data, f)
