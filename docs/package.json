@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@astrojs/starlight": "0.42.3",
-    "astro": "7.3.4"
+    "astro": "7.5.2"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

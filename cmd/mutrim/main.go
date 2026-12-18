@@ -1101,7 +1101,7 @@ func shardEnv() (index, total int, err error) {
 		}
 	}
 	if f := os.Getenv("TEST_SHARD_STATUS_FILE"); f != "" {
-		if err := os.WriteFile(filepath.Clean(f), nil, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Clean(f), nil, 0o600); err != nil { //nolint:gosec // Bazel names the file the protocol has the test touch
 			return 0, 0, err
 		}
 	}
