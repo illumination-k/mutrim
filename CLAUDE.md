@@ -313,6 +313,11 @@ loading/analysis.
   and either only while the mutant's `func_hash` (its function printed without comments,
   `mutator.FuncHash`) is the one the result carries. Weekly full run corrects drift (a
   helper a test calls is not hashed).
+- `run -matrix=first` (`Options.FirstKill`) stops a mutant at its first kill: the processes
+  holding a previous killer first, then the fastest, each with `-test.failfast` (not the
+  `-confirm-kills` reruns). A kill before every row ran is `partial`; a full run re-executes
+  it (`reusable`), a first-kill run copies it. `minimize` covers partial kills (a subset of
+  the killers keeps every redundant verdict sound) and counts them in `totals.partial`.
 - With `-previous`, `report.json` carries `regressions` (`runner.CompareKills`): the mutants
   the previous run killed that now survive on an unchanged `func_hash`, with the killers that
   are gone, so deleting a redundant test can be checked; `-fail-on-regression` makes it a gate.

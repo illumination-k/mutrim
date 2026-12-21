@@ -95,6 +95,18 @@ and a NaN count as infected, since the original and the mutant can still be told
 -weak=false` (the `weak` attribute of `mutation_test`) runs every reaching row; the kill matrix
 is the same either way for deterministic tests.
 
+By default every row that can kill a mutant runs against it, so `killed_by` is a full row of
+the kill matrix, which `minimize` needs. A PR run wants the verdict only: `run -matrix=first`
+(the `matrix` attribute of `mutation_test`, `mutrim test -matrix=first`) runs the processes
+holding a row that killed the mutant in `-previous` first, then the fastest, each with
+`-test.failfast`, and stops at the first kill. A result killed before every reaching row ran
+is `"partial": true`, its `killed_by` a subset of the killers. A later first-kill run copies a
+partial result forward as it does any other; a full run executes it again, so a periodic full
+run (a weekly job, say) rebuilds the matrix the PR runs left partial. `minimize` still covers
+partial kills (each is a subset of the true killers, so every redundant verdict holds), counts
+them in `totals.partial` and warns that the essential tests and dominators assume full rows.
+Building the full matrix costs 1.1 to 2.5 times a first-kill run in mutator's measurements.
+
 `run -subtests` makes each subtest a row of that matrix instead of its parent: the baseline
 run names them (`=== RUN TestParse/empty_input`), each is traced on its own with
 `-test.run '^TestParse$/^empty_input$'`, and per mutant the reaching subtests of one parent

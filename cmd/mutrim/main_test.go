@@ -1271,3 +1271,35 @@ func TestGenExtraThenExportSurvivors(t *testing.T) {
 		t.Errorf("survivor = %+v", s)
 	}
 }
+
+// A first-kill run's partial rows still enter the cover, and minimize
+// counts them and warns that essential tests assume full rows; run
+// rejects an unknown -matrix.
+func TestMinimizeCountsPartialKills(t *testing.T) {
+	dir := t.TempDir()
+	reportPath := filepath.Join(dir, "report.json")
+	if err := writeJSON(reportPath, nil, runner.Report{
+		Pkg:   "example.com/a",
+		Tests: []runner.Test{{Name: "TestA", DurationMS: 1, Sites: []string{"1", "2"}}, {Name: "TestB", DurationMS: 1, Sites: []string{"1"}}},
+		Results: []runner.Result{
+			{MutantID: "1", Status: runner.Killed, KilledBy: []string{"TestB"}, Partial: true},
+			{MutantID: "2", Status: runner.Killed, KilledBy: []string{"TestA"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := run(t.Context(), []string{"minimize", reportPath}, &stdout, &stderr); err != nil {
+		t.Fatalf("minimize: %v\n%s", err, stderr.String())
+	}
+	var result minimizeOutput
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Totals.Partial != 1 || result.Totals.Killed != 2 || !strings.Contains(stderr.String(), "-matrix=full") {
+		t.Errorf("totals = %+v, stderr %q; want one partial kill of two and a warning", result.Totals, stderr.String())
+	}
+	if err := run(t.Context(), []string{"run", "-test-bin", "x", "-mutants", "y", "-matrix", "some"}, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), `-matrix "some"`) {
+		t.Errorf("run -matrix some = %v, want a usage error", err)
+	}
+}

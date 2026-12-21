@@ -76,6 +76,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	thresholdCovered := fs.Float64("threshold-covered", 0, "fail after writing the outputs when the combined covered_score is below this (0..1); 0 is off")
 	parallel := fs.Int("p", runtime.GOMAXPROCS(0), "packages built and run at once")
 	jobs := fs.Int("jobs", 0, "test processes per package run at once (default: GOMAXPROCS / -p)")
+	matrix := fs.String("matrix", "full", matrixUsage)
 	weak := fs.Bool("weak", true, "skip the tests that reach a mutant's site without infecting it (see run -weak)")
 	skipFailing := fs.Bool("skip-failing", false, "run the mutants without the tests that fail on their own instead of stopping (see run -skip-failing)")
 	doMinimize := fs.Bool("minimize", false, "also write <out>/minimize.json over every package")
@@ -96,6 +97,10 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	ops, err := mutator.Operators(*operators)
 	if err != nil {
 		return err
+	}
+	firstKill, err := parseMatrix(*matrix)
+	if err != nil {
+		return fmt.Errorf("test: %w", err)
 	}
 	// The runner starts the test binaries from their package directories.
 	if *out, err = filepath.Abs(*out); err != nil {
@@ -149,7 +154,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		g.Go(func() error {
 			opts := runner.Options{
 				Mutants: u.mutants, Dir: u.pkg.Dir, TestSrcs: u.testSrcs, InDiff: diff, DiffExpand: true,
-				TimeoutConst: 2 * time.Second, SkipFailing: *skipFailing, NoWeak: !*weak, Jobs: *jobs, Log: log,
+				TimeoutConst: 2 * time.Second, SkipFailing: *skipFailing, NoWeak: !*weak, FirstKill: firstKill, Jobs: *jobs, Log: log,
 			}
 			var err error
 			if opts.TestBin, err = buildUnit(gctx, u); err != nil {

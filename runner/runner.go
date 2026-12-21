@@ -140,6 +140,14 @@ type Options struct {
 	// same mutants in every shard of a run and in every incremental run
 	// with the same seed. Zero is a seed like any other.
 	Seed int64
+	// FirstKill stops a mutant's run at its first kill instead of running
+	// every row that can kill it: the rows that killed it in Previous run
+	// first, then the fastest, a process per binary and parent with
+	// -test.failfast, and a mutant killed before every row ran is
+	// Result.Partial. A PR run wants the verdict, not the whole kill
+	// matrix, which a periodic full run (FirstKill off) rebuilds for
+	// minimize: a full run executes a partial result again.
+	FirstKill bool
 	// NoWeak runs a mutant against every row reaching its site. By
 	// default a row whose trace says it never infected the site
 	// (Test.Uninfected) is left out, and a mutant no reaching row
@@ -231,7 +239,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	// mutant can be killed by: the ones that infected it (all with NoWeak).
 	reachers, infecters := map[string][]row{}, map[string][]row{}
 	durations := map[string]int64{}
-	ref := baseline{flaky: map[string]bool{}, sites: map[string][]string{}}
+	ref := baseline{flaky: map[string]bool{}, sites: map[string][]string{}, durations: durations}
 	for i, t := range tests {
 		durations[t.Name] = t.DurationMS
 		ref.sites[t.Name] = slices.Concat(t.Sites, t.Blocks)
@@ -314,7 +322,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		default:
 			g.Go(func() error {
 				timeout := o.mutantTimeout(o.qualifyAll(infecters[m.ID]), durations, maxTimeout)
-				res, err := o.runMutant(gctx, m.ID, infecters[m.ID], timeout, ref)
+				res, err := o.runMutant(gctx, m.ID, infecters[m.ID], timeout, ref, previous[m.ID].KilledBy)
 				if err != nil {
 					return err
 				}

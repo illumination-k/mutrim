@@ -53,8 +53,8 @@ func HashTests(files []string) (map[string]string, error) {
 // test gets its chance at a survivor. Without test sources every hash is
 // empty and only the rows themselves are compared.
 func (o Options) reusable(id string, prev Result, reaching []string, now, before map[string]Test) bool {
-	if !prev.Status.Executed() {
-		return false
+	if !prev.Status.Executed() || (prev.Partial && !o.FirstKill) {
+		return false // a full run rebuilds the rows a first-kill run left out
 	}
 	if (prev.Status == Killed || prev.Status == Timeout) && len(prev.KilledBy) > 0 {
 		for _, k := range prev.KilledBy {

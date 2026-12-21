@@ -5,6 +5,7 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -186,29 +187,75 @@ func readTrace(path string) (traced, error) {
 // blocks their rows reach without it is SUSPECT_EQUIVALENT: it changed
 // neither an outcome nor the path taken. The trace is the union over a process's
 // rows, compared with the union of their own.
-func (o Options) runMutant(ctx context.Context, id string, rows []row, timeout time.Duration, ref baseline) (Result, error) {
+//
+// With Options.FirstKill the groups run in killOrder and the run stops at
+// the first one that kills: a result killed before every row ran is
+// Partial.
+func (o Options) runMutant(ctx context.Context, id string, rows []row, timeout time.Duration, ref baseline, killers []string) (Result, error) {
 	r := Result{MutantID: id, Status: Lived, TimeoutMS: timeout.Milliseconds()}
 	differed := false
 	byBin := make([][]string, len(o.bins))
 	for _, rw := range rows {
 		byBin[rw.bin] = append(byBin[rw.bin], rw.name)
 	}
+	var groups []group
 	for bin, names := range byBin {
-		for _, group := range groupByParent(names) {
-			status, changed, err := o.runGroup(ctx, &r, bin, group, timeout, ref)
-			if err != nil {
-				return Result{}, err
-			}
-			differed = differed || changed
-			if rank[status] > rank[r.Status] {
-				r.Status = status
-			}
+		for _, g := range groupByParent(names) {
+			groups = append(groups, group{bin: bin, rows: g})
+		}
+	}
+	if o.FirstKill {
+		o.killOrder(groups, killers, ref)
+	}
+	for _, g := range groups {
+		status, changed, err := o.runGroup(ctx, &r, g.bin, g.rows, timeout, ref)
+		if err != nil {
+			return Result{}, err
+		}
+		differed = differed || changed
+		if rank[status] > rank[r.Status] {
+			r.Status = status
+		}
+		if o.FirstKill && (status == Killed || status == Timeout) {
+			break
 		}
 	}
 	if r.Status == Lived && !differed {
 		r.Status = SuspectEquivalent
 	}
+	r.Partial = o.FirstKill && (r.Status == Killed || r.Status == Timeout) && r.TestsRun < len(rows)
 	return r, nil
+}
+
+// group is the rows of one binary and parent, which run in one process.
+type group struct {
+	bin  int
+	rows []string
+}
+
+// killOrder sorts groups for Options.FirstKill: those holding a row that
+// killed the mutant before (killers, by their name in the report) first,
+// then the fastest, by the traced durations of their rows.
+func (o Options) killOrder(groups []group, killers []string, ref baseline) {
+	key := func(g group) (killed bool, ms int64) {
+		for _, name := range g.rows {
+			q := o.qualify(row{g.bin, name})
+			killed = killed || slices.Contains(killers, q)
+			ms += ref.durations[q]
+		}
+		return killed, ms
+	}
+	slices.SortStableFunc(groups, func(a, b group) int {
+		ka, ma := key(a)
+		kb, mb := key(b)
+		if ka != kb {
+			if ka {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(ma, mb)
+	})
 }
 
 // baseline is what the trace runs observed without a mutant, which a
@@ -221,6 +268,8 @@ type baseline struct {
 	sites map[string][]string
 	// traceDir receives the traces of the mutants' runs.
 	traceDir string
+	// durations holds each row's traced duration, by its name in the report.
+	durations map[string]int64
 }
 
 // reached is the union of the sites the rows reach.
@@ -240,7 +289,13 @@ func (b baseline) reached(rows []string) map[string]bool {
 func (o Options) runGroup(ctx context.Context, r *Result, bin int, group []string, timeout time.Duration, ref baseline) (status Status, changed bool, err error) {
 	b := o.bins[bin]
 	trace := filepath.Join(ref.traceDir, r.MutantID+".trace")
-	res, err := o.exec(ctx, b, r.MutantID, trace, testPattern(group), "", timeout)
+	run := o
+	if o.FirstKill {
+		// A group's run stops at its first failure too; the kill reruns
+		// of confirmKills do not, since every killer must reproduce.
+		run.Args = append([]string{"-test.failfast"}, o.Args...)
+	}
+	res, err := run.exec(ctx, b, r.MutantID, trace, testPattern(group), "", timeout)
 	if err != nil {
 		return "", false, err
 	}

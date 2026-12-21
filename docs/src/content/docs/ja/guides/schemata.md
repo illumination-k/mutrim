@@ -96,6 +96,19 @@ testing パッケージが決して使わない終了コードでバイナリが
 `weak` 属性) は到達するすべての行を実行する。決定的なテストであれば、どちらでも kill 行列は
 同じになる。
 
+デフォルトでは、ミュータントを kill しうるすべての行をそのミュータントに対して実行するので、
+`killed_by` は kill 行列の完全な行となり、`minimize` はこれを必要とする。PR の実行では判定だけが
+あればよい。`run -matrix=first` (`mutation_test` の `matrix` 属性、`mutrim test -matrix=first`) は、
+`-previous` でそのミュータントを kill した行を含むプロセスを先に、次に速いものから、それぞれ
+`-test.failfast` 付きで実行し、最初の kill で打ち切る。到達するすべての行が実行される前に kill
+された結果は `"partial": true` となり、その `killed_by` は killer の部分集合である。後続の
+first-kill 実行は partial な結果も他の結果と同様に引き継ぐが、full 実行はそれを再実行する。
+そのため、定期的な full 実行 (例えば週次ジョブ) が PR の実行で partial になった行列を作り直す。
+`minimize` は partial な kill もカバーの対象にし (それぞれが本当の killer の部分集合なので、
+冗長という判定はすべて成り立つ)、`totals.partial` に数え、必須テストと dominator は完全な行を
+前提とすることを警告する。mutator の計測では、完全な行列の作成には first-kill 実行の 1.1〜2.5 倍の
+コストがかかる。
+
 `run -subtests` は、親テストの代わりに各サブテストをこの行列の行にする。ベースライン実行が
 サブテストに名前を付け (`=== RUN TestParse/empty_input`)、それぞれが
 `-test.run '^TestParse$/^empty_input$'` で単独でトレースされ、ミュータントごとに、ある親に属する

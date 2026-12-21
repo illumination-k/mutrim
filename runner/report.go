@@ -131,6 +131,10 @@ type Result struct {
 	// KilledBy lists the rows that failed, or on a timeout the ones that
 	// never finished, and whose failure Options.ConfirmKills reproduced.
 	KilledBy []string `json:"killed_by,omitempty"`
+	// Partial says the run stopped at the first kill (Options.FirstKill)
+	// before every row that reaches the mutant ran: KilledBy is a subset
+	// of its killers, so the result is no full row of the kill matrix.
+	Partial bool `json:"partial,omitzero"`
 	// SuspiciousBy lists the rows whose failure is not trusted: a kill a
 	// rerun did not reproduce (mutmut's SUSPICIOUS), or any failure of a
 	// row Test.Flaky marks. They are no kills, so a mutant only these

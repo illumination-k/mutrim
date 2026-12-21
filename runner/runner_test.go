@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -1357,5 +1358,73 @@ func TestRunPreviousChecksFuncHash(t *testing.T) {
 	}
 	if res := result(t, second, target); res.Status != runner.Killed || res.FuncHash != "edited" || res.DurationMS == 0 {
 		t.Errorf("edited function's mutant = %+v, want executed again", res)
+	}
+}
+
+// FirstKill stops a mutant's run at its first kill: the verdicts are the
+// full run's, the killers a subset of them, and a kill before every
+// reaching row ran is partial. A later full run executes the partial
+// results again, a later first-kill run copies them forward, and the
+// previous killers run first.
+func TestRunFirstKill(t *testing.T) {
+	bin, mutants := buildFixture(t)
+	run := func(firstKill bool, prev *runner.Report, logs io.Writer) *runner.Report {
+		t.Helper()
+		rep, err := runner.Run(t.Context(), runner.Options{
+			TestBin: bin, Mutants: mutants, Dir: fixtureDir, Timeout: 3 * time.Second,
+			Subtests: true, FirstKill: firstKill, Previous: prev, Log: logs,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	full := run(false, nil, nil)
+	first := run(true, nil, nil)
+	killed := func(s runner.Status) bool { return s == runner.Killed || s == runner.Timeout }
+	var fullRun, firstRun, partial int
+	for _, f := range full.Results {
+		r := result(t, first, f.MutantID)
+		fullRun += f.TestsRun
+		firstRun += r.TestsRun
+		if killed(f.Status) != killed(r.Status) {
+			t.Errorf("%s: full %s, first-kill %s", f.MutantID, f.Status, r.Status)
+		}
+		for _, k := range r.KilledBy {
+			if !slices.Contains(f.KilledBy, k) {
+				t.Errorf("%s: first-kill killer %s is none of the full run's %v", f.MutantID, k, f.KilledBy)
+			}
+		}
+		if f.Partial {
+			t.Errorf("%s: partial in a full run", f.MutantID)
+		}
+		if r.Partial {
+			partial++
+			if !killed(r.Status) || r.TestsRun >= f.TestsRun {
+				t.Errorf("%s: partial %+v against full %+v", r.MutantID, r, f)
+			}
+		}
+	}
+	if partial == 0 || firstRun >= fullRun {
+		t.Errorf("first-kill ran %d rows (%d partial results), full %d: want fewer", firstRun, partial, fullRun)
+	}
+
+	var logs bytes.Buffer
+	again := run(true, first, &logs)
+	for line := range strings.Lines(logs.String()) {
+		if strings.Contains(line, "ms, timeout ") && !strings.HasPrefix(line, "baseline") {
+			t.Errorf("a first-kill run over a first-kill report executed %q again", line)
+		}
+	}
+	for _, r := range first.Results {
+		if r.Partial && !result(t, again, r.MutantID).Partial {
+			t.Errorf("%s: partial result not copied forward", r.MutantID)
+		}
+	}
+	rebuilt := run(false, first, nil)
+	for _, r := range first.Results {
+		if got := result(t, rebuilt, r.MutantID); r.Partial && (got.Partial || !slices.Equal(got.KilledBy, result(t, full, r.MutantID).KilledBy)) {
+			t.Errorf("%s: full run over a partial result = %+v, want the full row %v", r.MutantID, got, result(t, full, r.MutantID).KilledBy)
+		}
 	}
 }

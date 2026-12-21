@@ -399,6 +399,7 @@ def mutation_test(
         skip_failing = False,
         count_suspect = False,
         weak = True,
+        matrix = "full",
         threshold = None,
         threshold_covered = None,
         sample = None,
@@ -526,6 +527,10 @@ def mutation_test(
             ever making it compute another value (weak mutation), and
             reports a mutant no reaching test infects `LIVED` with
             `not_infected` without running it (`mutrim run -weak`).
+        matrix: `"full"` runs every test that can kill a mutant, the kill
+            matrix `minimize.json` needs; `"first"` stops each mutant at its
+            first kill and marks such a result partial (`mutrim run
+            -matrix`), for a gate that only needs the verdict.
         threshold: fails the test when the mutation score is below this
             fraction, e.g. `0.8` (`mutrim run -threshold`); unset is off.
         threshold_covered: fails the test when the score over the covered
@@ -629,6 +634,7 @@ def mutation_test(
                (["-skip-failing"] if skip_failing else []) +
                (["-count-suspect"] if count_suspect else []) +
                ([] if weak else ["-weak=false"]) +
+               ([] if matrix == "full" else ["-matrix={}".format(matrix)]) +
                (["-jobs={}".format(jobs)] if jobs != None else []) +
                (["-min-timeout={}".format(min_timeout)] if min_timeout != None else []) +
                (["-threshold={}".format(threshold)] if threshold != None else []) +
