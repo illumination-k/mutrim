@@ -269,6 +269,9 @@ type Report struct {
 	Regressions *Regressions `json:"regressions,omitempty"`
 	// StaleAccepts lists the accept file's entries that no longer apply.
 	StaleAccepts []StaleAccept `json:"stale_accepts,omitempty"`
+	// Warnings says what makes the run see less than it seems to (a test
+	// starting a subprocess, a changed test file left out of the run).
+	Warnings []string `json:"warnings,omitempty"`
 	// CriticalSurvivors lists the critical mutants that survived (LIVED,
 	// NO_COVERAGE, SUSPECT_EQUIVALENT) and are not accepted; any fails
 	// the run after the report is written.
@@ -427,6 +430,7 @@ func Merge(reports ...*Report) *Report {
 		m.CountSuspect = m.CountSuspect || r.CountSuspect
 		m.Results = append(m.Results, r.Results...)
 		m.StaleAccepts = append(m.StaleAccepts, r.StaleAccepts...)
+		m.Warnings = append(m.Warnings, r.Warnings...)
 		if r.Regressions != nil {
 			if m.Regressions == nil {
 				m.Regressions = &Regressions{Mutants: []Regression{}}

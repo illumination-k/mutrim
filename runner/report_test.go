@@ -178,8 +178,9 @@ func TestRemovables(t *testing.T) {
 		{MutantID: "killed", Status: runner.Killed},
 		{MutantID: "boundary", Status: runner.Lived},
 	}}
-	var got []string
-	for _, r := range runner.Removables(ms, rep) {
+	removable := runner.Removables(ms, rep)
+	got := make([]string, 0, len(removable))
+	for _, r := range removable {
 		got = append(got, r.MutantID)
 	}
 	if want := []string{"store", "branch", "call"}; !slices.Equal(got, want) {

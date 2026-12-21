@@ -12,6 +12,8 @@ import (
 	"log"
 	"maps"
 	"os"
+	"path"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -184,6 +186,9 @@ type Options struct {
 	bins []Binary
 	// hashes holds the hashes of each of bins' test functions, by name.
 	hashes []map[string]string
+	// execs holds, per bin, the test functions that start a process with
+	// os/exec (analyzeTests).
+	execs []map[string]bool
 	// sites holds the IDs of Mutants, which tell a traced site from a
 	// traced block.
 	sites map[string]bool
@@ -359,6 +364,10 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			report.Results = append(report.Results, *r)
 		}
 	}
+	report.Warnings = o.warnings(names)
+	for _, w := range report.Warnings {
+		logger.Printf("warning: %s", w)
+	}
 	report.accept(o.Accepted, o.Mutants)
 	report.total()
 	if o.Previous != nil {
@@ -416,11 +425,12 @@ func (o *Options) setup() error {
 		o.bins = append(o.bins, b)
 	}
 	for _, b := range o.bins {
-		h, err := HashTests(b.Srcs)
+		h, execs, err := analyzeTests(b.Srcs)
 		if err != nil {
 			return err
 		}
 		o.hashes = append(o.hashes, h)
+		o.execs = append(o.execs, execs)
 	}
 	if o.TimeoutFactor == 0 {
 		o.TimeoutFactor = DefaultTimeoutFactor
@@ -547,6 +557,44 @@ func logSummary(logger *log.Logger, report *Report) {
 	if report.Totals.Suspicious > 0 {
 		logger.Printf("%d of %d mutants have an unconfirmed kill; see suspicious_by", report.Totals.Suspicious, report.Totals.Mutants)
 	}
+}
+
+// warnings lists what makes the run see less than it seems to: a test that
+// starts a process with os/exec (its kills and coverage miss the code
+// that process runs, the built binary not being the schemata's), and a
+// _test.go file of the package that the diff changes but that is not
+// among the test sources (Bazel's srcs or extra_tests forgot it).
+func (o Options) warnings(rows []row) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, rw := range rows {
+		top, _, _ := strings.Cut(rw.name, "/")
+		q := o.qualify(row{rw.bin, top})
+		if o.execs[rw.bin][top] && !seen[q] {
+			seen[q] = true
+			out = append(out, q+" starts a process with os/exec: mutants are not active in the binary it runs, so neither its kills nor its coverage include that code")
+		}
+	}
+	if o.InDiff == nil || len(o.TestSrcs) == 0 {
+		return out
+	}
+	dirs := map[string]bool{}
+	for _, m := range o.Mutants {
+		dirs[filepath.Dir(m.File)] = true
+	}
+	for _, tf := range o.InDiff.TestFiles() {
+		inPkg := false
+		for d := range dirs {
+			inPkg = inPkg || sameFile(path.Dir(tf), d)
+		}
+		listed := slices.ContainsFunc(o.bins, func(b Binary) bool {
+			return slices.ContainsFunc(b.Srcs, func(src string) bool { return sameFile(src, tf) })
+		})
+		if inPkg && !listed {
+			out = append(out, tf+" is changed by the diff but is not among the run's test sources (-test-srcs, the srcs of mutation_test): its tests ran against no mutant")
+		}
+	}
+	return out
 }
 
 // keptTraces returns, with Options.Only and Previous, the previous traces

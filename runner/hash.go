@@ -26,6 +26,15 @@ import (
 // re-runs the tests using it; one of the production code under test is
 // the mutants' func_hash's.
 func HashTests(files []string) (map[string]string, error) {
+	hashes, _, err := analyzeTests(files)
+	return hashes, err
+}
+
+// analyzeTests is HashTests, also reporting the tests that start a
+// process with os/exec, themselves or through what they use: the process
+// runs a built binary, not the schemata test binary, so no mutant is
+// active in it.
+func analyzeTests(files []string) (hashes map[string]string, execs map[string]bool, err error) {
 	decls := map[string][]testDecl{} // top-level names of the test files, a method by its name
 	var funcs []testDecl
 	fset := token.NewFileSet()
@@ -35,24 +44,33 @@ func HashTests(files []string) (map[string]string, error) {
 		}
 		src, err := os.ReadFile(f) //nolint:gosec // the test sources the caller names
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		file, err := parser.ParseFile(fset, f, src, parser.SkipObjectResolution)
 		if err != nil {
-			return nil, fmt.Errorf("runner: %w", err)
+			return nil, nil, fmt.Errorf("runner: %w", err)
 		}
 		tf := fset.File(file.Pos())
+		execName := ""
+		for _, imp := range file.Imports {
+			if imp.Path.Value == `"os/exec"` {
+				execName = "exec"
+				if imp.Name != nil {
+					execName = imp.Name.Name
+				}
+			}
+		}
 		text := func(n ast.Node) string { return string(src[tf.Offset(n.Pos()):tf.Offset(n.End())]) }
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
-				td := testDecl{key: f + ":" + text(d.Name) + ":" + strconv.Itoa(tf.Offset(d.Pos())), text: text(d), node: d, dir: filepath.Dir(f)}
+				td := testDecl{key: f + ":" + text(d.Name) + ":" + strconv.Itoa(tf.Offset(d.Pos())), text: text(d), node: d, dir: filepath.Dir(f), exec: execName}
 				decls[d.Name.Name] = append(decls[d.Name.Name], td)
 				if d.Recv == nil {
 					funcs = append(funcs, td)
 				}
 			case *ast.GenDecl:
-				td := testDecl{key: f + ":" + strconv.Itoa(tf.Offset(d.Pos())), text: text(d), node: d, dir: filepath.Dir(f)}
+				td := testDecl{key: f + ":" + strconv.Itoa(tf.Offset(d.Pos())), text: text(d), node: d, dir: filepath.Dir(f), exec: execName}
 				for _, spec := range d.Specs {
 					for _, name := range specNames(spec) {
 						decls[name] = append(decls[name], td)
@@ -61,7 +79,7 @@ func HashTests(files []string) (map[string]string, error) {
 			}
 		}
 	}
-	hashes := map[string]string{}
+	hashes, execs = map[string]string{}, map[string]bool{}
 	for _, fn := range funcs {
 		h := sha256.New()
 		seen := map[string]bool{fn.key: true}
@@ -99,9 +117,29 @@ func HashTests(files []string) (map[string]string, error) {
 			h.Write([]byte{0})
 			h.Write(data)
 		}
-		hashes[fn.node.(*ast.FuncDecl).Name.Name] = hex.EncodeToString(h.Sum(nil))
+		name := fn.node.(*ast.FuncDecl).Name.Name
+		hashes[name] = hex.EncodeToString(h.Sum(nil))
+		execs[name] = slices.ContainsFunc(used, startsProcess)
 	}
-	return hashes, nil
+	return hashes, execs, nil
+}
+
+// startsProcess reports whether d calls exec.Command or
+// exec.CommandContext of os/exec, under its file's import name.
+func startsProcess(d testDecl) bool {
+	if d.exec == "" {
+		return false
+	}
+	found := false
+	ast.Inspect(d.node, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if x, ok := sel.X.(*ast.Ident); ok && x.Name == d.exec && (sel.Sel.Name == "Command" || sel.Sel.Name == "CommandContext") {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // testDecl is a top-level declaration of a _test.go file: a function or
@@ -111,6 +149,7 @@ type testDecl struct {
 	text string
 	node ast.Node
 	dir  string // of its file, which relative testdata paths start from
+	exec string // the name its file imports os/exec as; empty when it does not
 }
 
 // specNames lists the names a var, const or type spec declares.

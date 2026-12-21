@@ -37,3 +37,9 @@ bazel test --test_env=MUTRIM_IN_DIFF="$PWD/pr.diff" //...:all
 # the changed lines alone
 bazel test --test_env=MUTRIM_IN_DIFF="$PWD/pr.diff" --test_arg=-diff-expand=false //...:all
 ```
+
+パッケージのディレクトリにあり、差分が変更しているのに実行のテストソース (`-test-srcs`、
+`mutation_test` の `srcs` と `extra_tests`) に含まれていないテストファイルは、どのミュータントにも
+対して実行されなかったテストである。たいていは BUILD ターゲットが書き忘れたファイルである。
+`report.json` はそれを `warnings` に列挙し、実行のログにも出す。`-test-srcs` がなければ何も
+チェックしない。

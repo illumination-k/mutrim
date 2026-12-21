@@ -98,6 +98,12 @@ and a NaN count as infected, since the original and the mutant can still be told
 -weak=false` (the `weak` attribute of `mutation_test`) runs every reaching row; the kill matrix
 is the same either way for deterministic tests.
 
+A test that starts a process with `os/exec` (itself or through a helper of its test files,
+read from `-test-srcs`) runs a built binary there, not the schemata test binary: no mutant is
+active in that process, so the test kills nothing and reaches nothing in the code it runs
+there. `report.json` lists such tests under `warnings`; a test of a CLI is better written
+against the function `main` calls.
+
 By default every row that can kill a mutant runs against it, so `killed_by` is a full row of
 the kill matrix, which `minimize` needs. A PR run wants the verdict only: `run -matrix=first`
 (the `matrix` attribute of `mutation_test`, `mutrim test -matrix=first`) runs the processes

@@ -38,3 +38,8 @@ bazel test --test_env=MUTRIM_IN_DIFF="$PWD/pr.diff" //...:all
 # the changed lines alone
 bazel test --test_env=MUTRIM_IN_DIFF="$PWD/pr.diff" --test_arg=-diff-expand=false //...:all
 ```
+
+A test file the diff changes in the package's directory that is not among the run's test
+sources (`-test-srcs`, the `srcs` and `extra_tests` of `mutation_test`) is a test that ran
+against no mutant, usually a file a BUILD target forgot: `report.json` lists it under
+`warnings`, and the run logs it. Without `-test-srcs` nothing is checked.

@@ -331,6 +331,9 @@ loading/analysis.
 - Critical code (`gen -critical` globs, `//mutrim:critical` doc comment, `Mutant.Critical`):
   a critical survivor (suspects included) is in `critical_survivors` and fails
   `Threshold.Check` whatever the bounds, unless accepted; a sample never drops one.
+- `report.json` `warnings`: a test starting a process with `os/exec` (schemata are not
+  active there; from `analyzeTests`), and with `-in-diff` a changed `_test.go` of the package
+  that is no test source of the run (`Diff.TestFiles`).
 - With `-previous`, `report.json` carries `regressions` (`runner.CompareKills`): the mutants
   the previous run killed that now survive on an unchanged `func_hash`, with the killers that
   are gone, so deleting a redundant test can be checked; `-fail-on-regression` makes it a gate.

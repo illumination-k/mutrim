@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/illumination-k/mutrim/mutator"
 )
 
 // A test's hash covers its own text only: its doc comment and the rest of
@@ -172,5 +175,50 @@ func TestAlone(t *T) {}
 			}
 		}
 		write(edit.file, string(orig))
+	}
+}
+
+// A test starting a process with os/exec, itself or through a helper,
+// under any import name, is reported; so is a changed _test.go file of the
+// package that is no test source of the run.
+func TestWarnings(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "a_test.go")
+	if err := os.WriteFile(src, []byte(`package p
+
+import run "os/exec"
+
+func TestCLI(t *T) { build() }
+
+func build() { run.Command("go", "build") }
+
+func TestPlain(t *T) {}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, execs, err := analyzeTests([]string{src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !execs["TestCLI"] || execs["TestPlain"] {
+		t.Fatalf("execs = %v, want TestCLI alone", execs)
+	}
+	diff, err := ParseDiff(strings.NewReader("+++ b/p/a_test.go\n@@ -1,0 +1,1 @@\n+x\n+++ b/p/forgotten_test.go\n@@ -1,0 +1,1 @@\n+y\n+++ b/q/other_test.go\n@@ -1,0 +1,1 @@\n+z\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := diff.TestFiles(); !slices.Equal(got, []string{"p/a_test.go", "p/forgotten_test.go", "q/other_test.go"}) {
+		t.Fatalf("test files = %v", got)
+	}
+	o := Options{
+		bins:     []Binary{{Srcs: []string{"/repo/p/a_test.go"}}},
+		execs:    []map[string]bool{execs},
+		TestSrcs: []string{"/repo/p/a_test.go"},
+		InDiff:   diff,
+		Mutants:  []mutator.Mutant{{File: "/repo/p/a.go"}},
+	}
+	got := o.warnings([]row{{0, "TestCLI/case"}, {0, "TestCLI/other"}, {0, "TestPlain"}})
+	if len(got) != 2 || !strings.HasPrefix(got[0], "TestCLI starts a process") || !strings.HasPrefix(got[1], "p/forgotten_test.go is changed") {
+		t.Errorf("warnings = %q", got)
 	}
 }
