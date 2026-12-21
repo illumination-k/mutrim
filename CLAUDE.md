@@ -312,7 +312,8 @@ loading/analysis.
   test-file declarations it uses, transitively, and the testdata files its literals name;
   `run -test-srcs`), any other result while the reaching tests and their hashes are
   unchanged, and either only while the mutant's `func_hash` (its function printed without
-  comments, `mutator.FuncHash`) is the one the result carries. Weekly full run corrects
+  comments, `mutator.FuncHash`) and `deps_hash` (the same over the package-level
+  declarations it uses, transitively, `mutator/deps.go`) are the ones the result carries. Weekly full run corrects
   drift (a change in another package, or production code a test reaches through a
   function without mutants, is not hashed).
 - `run -matrix=first` (`Options.FirstKill`) stops a mutant at its first kill: the processes

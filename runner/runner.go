@@ -352,7 +352,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		case len(infecters[m.ID]) == 0:
 			*r = Result{MutantID: m.ID, Status: Lived, NotInfected: true}
 			logger.Printf("%s %s %s:%d %s %q (no test infects it)", m.ID, r.Status, m.File, m.Line, m.Func, m.Description)
-		case cached && o.Only == nil && prev.FuncHash == m.FuncHash && o.reusable(m.ID, prev, o.qualifyAll(infecters[m.ID]), now, before):
+		case cached && o.Only == nil && prev.FuncHash == m.FuncHash && prev.DepsHash == m.DepsHash && o.reusable(m.ID, prev, o.qualifyAll(infecters[m.ID]), now, before):
 			*r = prev
 			logger.Printf("%s %s (previous)", m.ID, r.Status)
 		default:
@@ -378,7 +378,8 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 	for i, r := range results {
 		if r != nil {
-			r.Class, r.FuncHash, r.Critical = o.Mutants[i].Class, o.Mutants[i].FuncHash, o.Mutants[i].Critical
+			m := o.Mutants[i]
+			r.Class, r.FuncHash, r.DepsHash, r.Critical = m.Class, m.FuncHash, m.DepsHash, m.Critical
 			r.Changed = changed[r.MutantID]
 			report.Results = append(report.Results, *r)
 		}

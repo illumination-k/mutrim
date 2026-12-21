@@ -136,6 +136,8 @@ type Result struct {
 	// observed with (mutator.Mutant.FuncHash). Options.Previous copies the
 	// result forward only while it is unchanged.
 	FuncHash string `json:"func_hash,omitempty"`
+	// DepsHash is mutator.Mutant.DepsHash, checked like FuncHash.
+	DepsHash string `json:"deps_hash,omitempty"`
 	// TestsRun counts the rows (see Test) that ran: those reaching the
 	// mutant's site, fewer when a panic stopped the run early.
 	TestsRun int `json:"tests_run"`
@@ -386,7 +388,7 @@ func CompareKills(prev, cur *Report) *Regressions {
 	out := &Regressions{Mutants: []Regression{}}
 	for _, r := range cur.Results {
 		p, ok := was[r.MutantID]
-		if !ok || r.FuncHash == "" || p.FuncHash != r.FuncHash {
+		if !ok || r.FuncHash == "" || p.FuncHash != r.FuncHash || p.DepsHash != r.DepsHash {
 			continue
 		}
 		survived := cur.Survived(r.Status) || r.Status == SuspectEquivalent

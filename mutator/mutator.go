@@ -67,6 +67,13 @@ type Mutant struct {
 	// stays stable across such a change; run -previous re-executes the
 	// mutant instead of copying its result forward.
 	FuncHash string `json:"func_hash,omitempty"`
+	// DepsHash extends FuncHash over what the function uses in its own
+	// package, transitively: the functions and methods it calls (every
+	// method of the name for a call through an interface), and the
+	// package-level variables, constants and types it refers to. A change
+	// of a callee or of a constant the function reads changes it too, so
+	// run -previous re-executes the mutant. Other packages are not hashed.
+	DepsHash string `json:"deps_hash,omitempty"`
 	// Diff is the unified diff of the rewrite (Options.Diff), so a
 	// reviewer or a test-writing LLM need not re-apply the mutant. It is
 	// omitted for an ignored or not viable mutant.
@@ -182,6 +189,8 @@ type builder struct {
 	// funcs caches FuncHash per function, computed before a site's
 	// rewrite is applied.
 	funcs map[*ast.FuncDecl]string
+	// deps computes DepsHash, built on first use.
+	deps *depsIndex
 }
 
 func newBuilder(pkg *packages.Package, opts Options, dis map[*ast.File]disables) *builder {
@@ -205,6 +214,17 @@ func (b *builder) funcHash(fn *ast.FuncDecl) string {
 	h := FuncHash(b.pkg.Fset, fn)
 	b.funcs[fn] = h
 	return h
+}
+
+// depsHash is DepsHash of fn.
+func (b *builder) depsHash(fn *ast.FuncDecl) string {
+	if fn == nil {
+		return ""
+	}
+	if b.deps == nil {
+		b.deps = newDepsIndex(b.pkg)
+	}
+	return b.deps.hash(fn)
 }
 
 // FuncHash is the SHA-256 of fn printed by go/printer without its doc
@@ -239,6 +259,7 @@ func (b *builder) mutant(s site) (Mutant, error) {
 		Viable:      true,
 		Class:       s.class(),
 		FuncHash:    b.funcHash(s.fn),
+		DepsHash:    b.depsHash(s.fn),
 		Critical:    matchesGlob(opts.Critical, filePaths(pos.Filename)) || critical(s.fn),
 		site:        s,
 	}

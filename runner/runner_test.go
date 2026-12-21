@@ -291,14 +291,17 @@ func TestRunShardsPreviousAndTests(t *testing.T) {
 		}
 	}
 	// The survivor is observed with the tests of the second run.
-	funcHash := map[string]string{}
+	byID := map[string]mutator.Mutant{}
 	for _, m := range mutants {
-		funcHash[m.ID] = m.FuncHash
+		byID[m.ID] = m
+	}
+	observed := func(id string, s runner.Status, ms int64) runner.Result {
+		return runner.Result{MutantID: id, Status: s, DurationMS: ms, FuncHash: byID[id].FuncHash, DepsHash: byID[id].DepsHash}
 	}
 	prev := &runner.Report{Results: []runner.Result{
-		{MutantID: timedOut, Status: runner.Lived, DurationMS: 42, FuncHash: funcHash[timedOut]},
-		{MutantID: notViable, Status: runner.Killed, FuncHash: funcHash[notViable]},
-		{MutantID: reached, Status: runner.NoCoverage, FuncHash: funcHash[reached]},
+		observed(timedOut, runner.Lived, 42),
+		observed(notViable, runner.Killed, 0),
+		observed(reached, runner.NoCoverage, 0),
 	}}
 	for _, tt := range first.Tests {
 		if tt.Name == "TestStatements" {

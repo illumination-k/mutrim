@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -551,5 +552,69 @@ func TestCritical(t *testing.T) {
 	}
 	if err := mutator.CheckGlobs("critical", []string{"["}); err == nil {
 		t.Error("a bad glob must be an error")
+	}
+}
+
+// DepsHash changes with whatever a function uses in its package: a callee,
+// a constant, a method called through an interface; and not with code it
+// does not use.
+func TestDepsHash(t *testing.T) {
+	dir := t.TempDir()
+	write := func(src string) map[string]string {
+		t.Helper()
+		files := map[string]string{
+			"go.mod": "module example.com/d\n\ngo 1.24\n",
+			"d.go":   src,
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pkgs, err := mutator.Load(dir, ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, m := range mutator.Generate(pkgs[0], mutator.Options{}) {
+			out[m.Func] = m.DepsHash
+		}
+		return out
+	}
+	const base = `package d
+
+const limit = 5
+
+type shape interface{ area() int }
+
+type sq struct{ n int }
+
+func (s sq) area() int { return s.n * s.n }
+
+func Callee(x int) int { return x + 1 }
+
+func Caller(x int) int { return Callee(x) * 2 }
+
+func Limited(x int) bool { return x < limit }
+
+func Total(s shape) int { return s.area() + 1 }
+
+func Alone(x int) int { return x - 1 }
+`
+	before := write(base)
+	for _, edit := range []struct {
+		from, to string
+		changed  []string
+	}{
+		{"return x + 1 }", "return x + 2 }", []string{"Callee", "Caller"}},
+		{"const limit = 5", "const limit = 6", []string{"Limited"}},
+		{"return s.n * s.n }", "return s.n + s.n }", []string{"(sq).area", "Total"}},
+	} {
+		after := write(strings.Replace(base, edit.from, edit.to, 1))
+		for fn, h := range before {
+			if changed := after[fn] != h; changed != slices.Contains(edit.changed, fn) {
+				t.Errorf("%q -> %q: %s changed = %v, want only %v", edit.from, edit.to, fn, changed, edit.changed)
+			}
+		}
 	}
 }
