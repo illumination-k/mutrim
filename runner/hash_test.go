@@ -105,3 +105,72 @@ func TestKillOrder(t *testing.T) {
 		t.Errorf("order = %v, want %v", got, want)
 	}
 }
+
+// A test's hash covers the declarations of the test files it uses,
+// transitively, and the testdata files its literals name: editing a
+// helper, a table or a fixture changes the hash of the tests using it and
+// of no other.
+func TestHashTestsFollowsHelpersAndTestdata(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, src string) string {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o600); err != nil { //nolint:gosec // a temp dir of the test
+			t.Fatal(err)
+		}
+		return p
+	}
+	const tests = `package p
+
+func TestHelper(t *T) { check(t) }
+
+func TestTable(t *T) {
+	for _, c := range cases {
+		_ = c
+	}
+}
+
+func TestMethod(t *T) { var f fixture; f.load() }
+
+func TestData(t *T) { read("testdata/in.txt"); read("testdata/dir") }
+
+func TestAlone(t *T) {}
+`
+	a := write("a_test.go", tests)
+	h := write("helpers_test.go", "package p\n\nfunc check(t *T) { deeper() }\n\nfunc deeper() {}\n\nvar cases = []int{1}\n\ntype fixture struct{}\n\nfunc (fixture) load() {}\n")
+	write("testdata/in.txt", "one")
+	write("testdata/dir/x.txt", "x")
+	before, err := HashTests([]string{a, h})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range []struct {
+		file, src string
+		changed   []string
+	}{
+		{"helpers_test.go", "package p\n\nfunc check(t *T) { deeper() }\n\nfunc deeper() { panic(1) }\n\nvar cases = []int{1}\n\ntype fixture struct{}\n\nfunc (fixture) load() {}\n", []string{"TestHelper", "check", "deeper"}},
+		{"helpers_test.go", "package p\n\nfunc check(t *T) { deeper() }\n\nfunc deeper() {}\n\nvar cases = []int{1, 2}\n\ntype fixture struct{}\n\nfunc (fixture) load() {}\n", []string{"TestTable"}},
+		{"helpers_test.go", "package p\n\nfunc check(t *T) { deeper() }\n\nfunc deeper() {}\n\nvar cases = []int{1}\n\ntype fixture struct{}\n\nfunc (fixture) load() { _ = 2 }\n", []string{"TestMethod"}},
+		{"testdata/in.txt", "two", []string{"TestData"}},
+		{"testdata/dir/x.txt", "y", []string{"TestData"}},
+	} {
+		orig, rerr := os.ReadFile(filepath.Join(dir, filepath.FromSlash(edit.file))) //nolint:gosec // a temp dir of the test
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		write(edit.file, edit.src)
+		after, herr := HashTests([]string{a, h})
+		if herr != nil {
+			t.Fatal(herr)
+		}
+		for name, hash := range before {
+			if changed := after[name] != hash; changed != slices.Contains(edit.changed, name) {
+				t.Errorf("editing %s: %s changed = %v, want only %v", edit.file, name, changed, edit.changed)
+			}
+		}
+		write(edit.file, string(orig))
+	}
+}

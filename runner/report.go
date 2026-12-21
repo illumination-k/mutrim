@@ -86,7 +86,9 @@ type Test struct {
 	// `TestX/case`), qualified like Name; empty for a top-level test.
 	Parent string `json:"parent,omitempty"`
 	// Hash is the SHA-256 of the source text of the test function (of
-	// the parent for a subtest), read from Options.TestSrcs or
+	// the parent for a subtest), with the declarations of the test files
+	// it uses and the testdata files it names (HashTests), read from
+	// Options.TestSrcs or
 	// Binary.Srcs; empty without them. Options.Previous copies a result
 	// forward only while the tests it was observed with keep their hash.
 	Hash       string `json:"hash,omitempty"`

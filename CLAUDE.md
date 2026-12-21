@@ -308,11 +308,13 @@ loading/analysis.
   every looping mutant costs, and dominates a run of fast tests.
 - Mutant IDs are content hashes (function name + AST path + operator), not positions, so the
   runner can do incremental re-runs from the previous `report.json`: a kill is copied forward
-  while its killers keep their `tests[].hash` (SHA-256 of the test function, `run
-  -test-srcs`), any other result while the reaching tests and their hashes are unchanged,
-  and either only while the mutant's `func_hash` (its function printed without comments,
-  `mutator.FuncHash`) is the one the result carries. Weekly full run corrects drift (a
-  helper a test calls is not hashed).
+  while its killers keep their `tests[].hash` (SHA-256 of the test function with the
+  test-file declarations it uses, transitively, and the testdata files its literals name;
+  `run -test-srcs`), any other result while the reaching tests and their hashes are
+  unchanged, and either only while the mutant's `func_hash` (its function printed without
+  comments, `mutator.FuncHash`) is the one the result carries. Weekly full run corrects
+  drift (a change in another package, or production code a test reaches through a
+  function without mutants, is not hashed).
 - `run -matrix=first` (`Options.FirstKill`) stops a mutant at its first kill: the processes
   holding a previous killer first, then the fastest, each with `-test.failfast` (not the
   `-confirm-kills` reruns). A kill before every row ran is `partial`; a full run re-executes
