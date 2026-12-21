@@ -9,6 +9,7 @@ go_library(
         "report.go",
         "runner.go",
         "sample.go",
+        "select.go",
     ],
     importpath = "github.com/illumination-k/mutrim/runner",
     visibility = ["//visibility:public"],

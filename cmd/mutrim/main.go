@@ -121,6 +121,11 @@ commands:
             killing test or judges the mutant equivalent, with the step its
             tests miss (gap) and a hint; its proposed mutants go back in
             through gen -extra
+  select-tests
+            from report.json files and a unified diff, list the tests the
+            diff can break (those reaching its added lines, and the new or
+            rewritten ones) as a go test -run pattern, for a CI job with
+            no time to run every test
   accept    record survivors to keep out of the score (equivalent,
             intended) in an accept file committed with the code, which
             run -accept and test read
@@ -157,6 +162,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runExportSurvivors(args[1:], stdout, stderr)
 	case "accept":
 		return runAccept(args[1:], stderr)
+	case "select-tests":
+		return runSelectTests(args[1:], stdout, stderr)
 	case "test":
 		return runTest(ctx, args[1:], stdout, stderr)
 	case "bazel-test":
@@ -397,6 +404,8 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	inDiff := fs.String("in-diff", "", "unified diff (`git diff --merge-base main > pr.diff`); only the mutants on its added lines (see -diff-expand) run, the rest are SKIPPED")
 	diffExpand := fs.Bool("diff-expand", true, "with -in-diff, also run the commit-relevant mutants: every mutant a test reaching the diff's added lines reaches, wherever it lies")
 	sample := fs.Float64("sample", 0, "run only this fraction of the mutants (0..1), selected by a hash of their ID and -seed: the rest are SKIPPED and count towards no score, so the score is computed over the sample (totals.sampled records the fraction kept); 0 runs everything")
+	perLine := fs.Bool("per-line", false, "run one mutant of each source line, picked by a hash of its ID and -seed (the same one in every shard and -previous run), the rest SKIPPED")
+	timeBudget := fs.Duration("time-budget", 0, "stop starting mutants once the run has taken this long; the rest are SKIPPED and counted in over_budget (pair it with -previous to pick up where it stopped); 0 is no budget")
 	seed := fs.Int64("seed", 0, "seed of the -sample selection: the same seed keeps the same mutants in every shard of the run and in every -previous run")
 	timeout := fs.Duration("timeout", 0, "per-mutant timeout, overriding the derived one (default: -timeout-factor × the durations of the tests reaching the mutant + -timeout-const, between -min-timeout and -timeout-factor × the baseline run)")
 	minTimeout := fs.Duration("min-timeout", runner.DefaultMinTimeout, "floor of the derived per-mutant timeout, which every looping mutant waits out; lower it for fast, self-contained tests")
@@ -464,7 +473,7 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	opts := runner.Options{
 		TestBin: *testBin, ExtraTests: extra, Dir: *dir, Args: fs.Args(), Subtests: *subtests,
 		ConfirmKills: *confirmKills, ConfirmBaseline: *confirmBaseline, SkipFailing: *skipFailing, CountSuspect: *countSuspect, NoWeak: !*weak, FirstKill: firstKill,
-		Sample: *sample, Seed: *seed,
+		Sample: *sample, Seed: *seed, PerLine: *perLine, TimeBudget: *timeBudget,
 		Timeout: *timeout, TimeoutFactor: *timeoutFactor, TimeoutConst: *timeoutConst, MinTimeout: *minTimeout, Jobs: *jobs, Log: stderr,
 	}
 	if err = readJSON(*mutantsPath, &opts.Mutants); err != nil {
@@ -532,6 +541,55 @@ func gate(th runner.Threshold, failOnRegression bool, rep *runner.Report, stderr
 		return thresholdError{err}
 	}
 	return nil
+}
+
+// runSelectTests is `mutrim select-tests`: the tests a diff can break,
+// from the traces of earlier reports (runner.SelectTests).
+func runSelectTests(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("select-tests", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	mutantsPath := fs.String("mutants", "", "mutants.json of the reports (required)")
+	blocksPath := fs.String("blocks", "", "blocks.json of the reports (gen -blocks): an added line without a mutant maps to the innermost block holding it; without it such a line is unmapped")
+	inDiff := fs.String("in-diff", "", "unified diff (`git diff --merge-base main > pr.diff`) (required)")
+	testSrcs := fs.String("test-srcs", "", "comma-separated _test.go files of the package as they are now; a test whose hash differs from the report's, or that it lacks, is selected")
+	out := fs.String("o", "", "write the selection here instead of stdout")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *mutantsPath == "" || *inDiff == "" || fs.NArg() == 0 {
+		return errors.New("select-tests: -mutants, -in-diff and report.json files are required")
+	}
+	var mutants []mutator.Mutant
+	if err := readJSON(*mutantsPath, &mutants); err != nil {
+		return err
+	}
+	var blocks []mutator.Block
+	if *blocksPath != "" {
+		if err := readJSON(*blocksPath, &blocks); err != nil {
+			return err
+		}
+	}
+	diff, err := runner.ReadDiff(*inDiff)
+	if err != nil {
+		return err
+	}
+	reports := make([]*runner.Report, fs.NArg())
+	for i, path := range fs.Args() {
+		if reports[i], err = runner.ReadReport(path); err != nil {
+			return err
+		}
+	}
+	var hashes map[string]string
+	if *testSrcs != "" {
+		if hashes, err = runner.HashTests(strings.Split(*testSrcs, ",")); err != nil {
+			return err
+		}
+	}
+	sel := runner.SelectTests(diff, mutants, blocks, reports, hashes)
+	if len(sel.Unmapped) > 0 {
+		_, _ = fmt.Fprintf(stderr, "mutrim: select-tests: %d added lines map to no mutant or block (%s, ...): run every test to be safe\n", len(sel.Unmapped), sel.Unmapped[0])
+	}
+	return writeJSON(*out, stdout, sel)
 }
 
 // readAccepts reads an accept file; an empty path reads nothing, and with
@@ -605,6 +663,9 @@ type minimizeOutput struct {
 	minimize.Result
 	Totals    minimizeTotals `json:"totals"`
 	WeakSpots []runner.Spot  `json:"weak_spots"`
+	// Removable lists the code tests run but whose deletion none notices
+	// (-mutants): a missing assertion, or code that is not needed.
+	Removable []runner.Removable `json:"removable"`
 	// Uncovered lists the functions with blocks no test reaches (-blocks).
 	Uncovered []runner.Gap `json:"uncovered"`
 	// Flaky lists the tests `run -confirm-baseline` found unreliable.
@@ -653,7 +714,7 @@ func runMinimize(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("minimize", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	out := fs.String("o", "", "write the result here instead of stdout")
-	mutantsPath := fs.String("mutants", "", "mutants.json of the reports; enables the weak_spots listing")
+	mutantsPath := fs.String("mutants", "", "mutants.json of the reports; enables the weak_spots and removable listings")
 	blocksPath := fs.String("blocks", "", "blocks.json of the reports (gen -blocks); enables the uncovered listing")
 	keep := fs.String("keep", `^TestRegression_`, "regexp of test names (TestX/case for a subtest, without the package) that are always kept")
 	tag := fs.String("tag", "mutrim:keep", "tests whose doc comment contains this are always kept, with their subtests (needs -srcs)")
@@ -753,6 +814,7 @@ func runMinimize(args []string, stdout, stderr io.Writer) error {
 		Result:    res,
 		Totals:    totals,
 		WeakSpots: []runner.Spot{},
+		Removable: []runner.Removable{},
 		Uncovered: []runner.Gap{},
 		Flaky:     slices.Sorted(maps.Keys(flaky)),
 		Excluded:  slices.Sorted(maps.Keys(failing)),
@@ -763,6 +825,7 @@ func runMinimize(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		result.WeakSpots = runner.WeakSpots(mutants, reports...)
+		result.Removable = runner.Removables(mutants, reports...)
 	}
 	if spots := observedWeakSpots(observed, kills, survived); len(spots) > 0 {
 		result.WeakSpots = append(result.WeakSpots, spots...)

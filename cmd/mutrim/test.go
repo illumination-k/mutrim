@@ -94,6 +94,8 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	parallel := fs.Int("p", runtime.GOMAXPROCS(0), "packages built and run at once")
 	jobs := fs.Int("jobs", 0, "test processes per package run at once (default: GOMAXPROCS / -p)")
 	matrix := fs.String("matrix", "full", matrixUsage)
+	perLine := fs.Bool("per-line", false, "run one mutant of each source line, as run -per-line")
+	timeBudget := fs.Duration("time-budget", 0, "stop starting each package's mutants once its run has taken this long, as run -time-budget")
 	acceptPath := fs.String("accept", "mutrim.accepted.json", "accept file (mutrim accept), read when it exists: its survivors are ACCEPTED, out of every score")
 	only := fs.String("only", "", "comma-separated mutant IDs to re-check, as run -only, in whichever package has them")
 	weak := fs.Bool("weak", true, "skip the tests that reach a mutant's site without infecting it (see run -weak)")
@@ -200,7 +202,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		g.Go(func() error {
 			opts := runner.Options{
 				Mutants: u.mutants, Dir: u.pkg.Dir, TestSrcs: u.testSrcs, InDiff: diff, DiffExpand: true,
-				Accepted: u.accepts(accepts), Only: onlyIDs,
+				Accepted: u.accepts(accepts), Only: onlyIDs, PerLine: *perLine, TimeBudget: *timeBudget,
 				TimeoutConst: 2 * time.Second, SkipFailing: *skipFailing, NoWeak: !*weak, FirstKill: firstKill, Jobs: *jobs, Log: log,
 			}
 			var err error

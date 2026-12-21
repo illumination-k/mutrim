@@ -410,6 +410,8 @@ def mutation_test(
         threshold_covered = None,
         sample = None,
         seed = None,
+        per_line = False,
+        time_budget = None,
         extra_tests = [],
         race = False,
         jobs = None,
@@ -555,6 +557,11 @@ def mutation_test(
         seed: seed of the sample: the same seed keeps the same mutants
             in every shard and every incremental run
             (`mutrim run -seed`); unset is 0.
+        per_line: runs one mutant of each source line, picked by `seed`
+            (`mutrim run -per-line`); the rest are SKIPPED.
+        time_budget: stops starting mutants once the shard has run this
+            long, a Go duration such as `"20m"` (`mutrim run -time-budget`);
+            the rest are SKIPPED. Keep it under the test's own timeout.
         extra_tests: go_tests of packages importing the library, whose tests
             also run against its mutants (`mutrim run -extra-test`).
         race: builds the test binary with the race detector (`race = "on"`
@@ -655,7 +662,9 @@ def mutation_test(
                (["-threshold={}".format(threshold)] if threshold != None else []) +
                (["-threshold-covered={}".format(threshold_covered)] if threshold_covered != None else []) +
                (["-sample={}".format(sample)] if sample != None else []) +
-               (["-seed={}".format(seed)] if seed != None else []),
+               (["-seed={}".format(seed)] if seed != None else []) +
+               (["-per-line"] if per_line else []) +
+               (["-time-budget={}".format(time_budget)] if time_budget != None else []),
         data = [":" + schemata + "_test", ":" + mutants, ":" + blocks, ":" + lib_srcs] + srcs + extra + ([accept] if accept else []),
         # Makes the rules_go test binary change to its package directory
         # under the runfiles tree, as it does when Bazel runs it directly.

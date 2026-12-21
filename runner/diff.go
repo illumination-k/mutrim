@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"iter"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -28,6 +31,36 @@ type Diff struct {
 	// files maps a new-side path to its added lines, as ranges in
 	// ascending order.
 	files map[string][]lineRange
+	// tests holds the _test.go files the diff changes, which hold no
+	// mutant but should be among the run's tests (TestFiles).
+	tests map[string]bool
+}
+
+// Lines yields every line the diff adds to a non-test Go file, by file
+// (sorted) and line.
+func (d *Diff) Lines() iter.Seq2[string, int] {
+	return func(yield func(string, int) bool) {
+		if d == nil {
+			return
+		}
+		for _, f := range slices.Sorted(maps.Keys(d.files)) {
+			for _, r := range d.files[f] {
+				for line := r.start; line <= r.end; line++ {
+					if !yield(f, line) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestFiles lists the _test.go files the diff adds lines to, sorted.
+func (d *Diff) TestFiles() []string {
+	if d == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(d.tests))
 }
 
 // lineRange is a closed range of new-side line numbers.
@@ -55,10 +88,10 @@ func ReadDiff(path string) (*Diff, error) {
 // Anything it does not understand (commit headers, mode changes, binary
 // files) is skipped, so a whole `git format-patch` mail can be passed.
 func ParseDiff(r io.Reader) (*Diff, error) {
-	d := &Diff{files: map[string][]lineRange{}}
+	d := &Diff{files: map[string][]lineRange{}, tests: map[string]bool{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(nil, 16<<20) // one long line of a generated file must not end the parse
-	var file string
+	var file, test string
 	var line, left int
 	for sc.Scan() {
 		text := sc.Text()
@@ -68,6 +101,9 @@ func ParseDiff(r io.Reader) (*Diff, error) {
 			switch {
 			case strings.HasPrefix(text, "+"):
 				d.add(file, line)
+				if test != "" {
+					d.tests[test] = true
+				}
 				line++
 				left--
 			case strings.HasPrefix(text, "-"):
@@ -83,6 +119,7 @@ func ParseDiff(r io.Reader) (*Diff, error) {
 		switch {
 		case strings.HasPrefix(text, "+++ "):
 			file = newPath(text[len("+++ "):])
+			test = testPath(text[len("+++ "):])
 		case strings.HasPrefix(text, "@@"):
 			m := hunkHeader.FindStringSubmatch(text)
 			if m == nil {
@@ -103,18 +140,43 @@ func ParseDiff(r io.Reader) (*Diff, error) {
 // deletion (/dev/null) and a test file yield "", which drops the hunks
 // that follow.
 func newPath(s string) string {
+	s = headerPath(s)
+	if s == "/dev/null" || !strings.HasSuffix(s, ".go") || strings.HasSuffix(s, "_test.go") {
+		return ""
+	}
+	return s
+}
+
+// testPath is the _test.go file a "+++" header names, or "".
+func testPath(s string) string {
+	if s = headerPath(s); !strings.HasSuffix(s, "_test.go") {
+		return ""
+	}
+	return s
+}
+
+// headerPath is the cleaned path a "+++" header names.
+func headerPath(s string) string {
 	if unquoted, err := strconv.Unquote(s); strings.HasPrefix(s, `"`) && err == nil {
 		s = unquoted
 	}
 	s, _, _ = strings.Cut(s, "\t")
 	s = filepath.ToSlash(strings.TrimSpace(s))
-	if s == "/dev/null" || !strings.HasSuffix(s, ".go") || strings.HasSuffix(s, "_test.go") {
-		return ""
+	if s == "/dev/null" {
+		return s
 	}
 	for _, prefix := range []string{"a/", "b/"} {
 		s = strings.TrimPrefix(s, prefix)
 	}
 	return path.Clean(s)
+}
+
+// sameFile reports whether two paths of one file match: a mutant's path
+// is absolute under go list and execroot-relative under Bazel, a diff's
+// relative to the repository root, so either may be a suffix.
+func sameFile(a, b string) bool {
+	a, b = path.Clean(filepath.ToSlash(a)), path.Clean(filepath.ToSlash(b))
+	return a == b || strings.HasSuffix(a, "/"+b) || strings.HasSuffix(b, "/"+a)
 }
 
 // add records line as added in file, extending the last range when the

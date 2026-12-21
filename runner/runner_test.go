@@ -291,14 +291,17 @@ func TestRunShardsPreviousAndTests(t *testing.T) {
 		}
 	}
 	// The survivor is observed with the tests of the second run.
-	funcHash := map[string]string{}
+	byID := map[string]mutator.Mutant{}
 	for _, m := range mutants {
-		funcHash[m.ID] = m.FuncHash
+		byID[m.ID] = m
+	}
+	observed := func(id string, s runner.Status, ms int64) runner.Result {
+		return runner.Result{MutantID: id, Status: s, DurationMS: ms, FuncHash: byID[id].FuncHash, DepsHash: byID[id].DepsHash}
 	}
 	prev := &runner.Report{Results: []runner.Result{
-		{MutantID: timedOut, Status: runner.Lived, DurationMS: 42, FuncHash: funcHash[timedOut]},
-		{MutantID: notViable, Status: runner.Killed, FuncHash: funcHash[notViable]},
-		{MutantID: reached, Status: runner.NoCoverage, FuncHash: funcHash[reached]},
+		observed(timedOut, runner.Lived, 42),
+		observed(notViable, runner.Killed, 0),
+		observed(reached, runner.NoCoverage, 0),
 	}}
 	for _, tt := range first.Tests {
 		if tt.Name == "TestStatements" {
@@ -1579,5 +1582,50 @@ func TestRunCritical(t *testing.T) {
 	}
 	if len(accepted.CriticalSurvivors) != 0 || (runner.Threshold{}).Check(accepted) != nil {
 		t.Errorf("accepted: critical survivors %v, want none", accepted.CriticalSurvivors)
+	}
+}
+
+// PerLine keeps one mutant of each line, the same one with the same seed;
+// a time budget skips the mutants not started once it is used up.
+func TestRunPerLineAndBudget(t *testing.T) {
+	bin, mutants := buildFixture(t)
+	run := func(o runner.Options) *runner.Report {
+		t.Helper()
+		o.TestBin, o.Mutants, o.Dir, o.Timeout = bin, mutants, fixtureDir, 3*time.Second
+		rep, err := runner.Run(t.Context(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	byID := map[string]mutator.Mutant{}
+	for _, m := range mutants {
+		byID[m.ID] = m
+	}
+	picks := func(rep *runner.Report) map[string]string {
+		lines := map[string]string{}
+		for _, r := range rep.Results {
+			if r.Status == runner.Skipped {
+				continue
+			}
+			m := byID[r.MutantID]
+			if !m.Viable || m.Excluded() {
+				continue
+			}
+			key := fmt.Sprintf("%s:%d", m.File, m.Line)
+			if prev, ok := lines[key]; ok {
+				t.Errorf("line %s kept %s and %s", key, prev, r.MutantID)
+			}
+			lines[key] = r.MutantID
+		}
+		return lines
+	}
+	a, b := run(runner.Options{PerLine: true, Seed: 7}), run(runner.Options{PerLine: true, Seed: 7})
+	if pa, pb := picks(a), picks(b); !maps.Equal(pa, pb) || len(pa) == 0 || a.Totals.Skipped == 0 || a.Totals.Sampled >= 1 {
+		t.Errorf("per-line picks differ or skip nothing: %d vs %d lines, %+v", len(pa), len(pb), a.Totals)
+	}
+	budget := run(runner.Options{TimeBudget: time.Nanosecond, Jobs: 1})
+	if budget.OverBudget == 0 || budget.Totals.Skipped != budget.OverBudget {
+		t.Errorf("over budget = %d, skipped %d: want every mutant to run skipped", budget.OverBudget, budget.Totals.Skipped)
 	}
 }

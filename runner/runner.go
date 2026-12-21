@@ -12,11 +12,14 @@ import (
 	"log"
 	"maps"
 	"os"
+	"path"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -136,6 +139,16 @@ type Options struct {
 	// (Totals.Sampled records the fraction kept). Zero or one keeps
 	// everything.
 	Sample float64
+	// PerLine keeps one mutant of each source line, picked by a hash of
+	// its ID and Seed (perLine), and reports the rest Skipped, on top of
+	// Sample: a cheap run that still touches every line.
+	PerLine bool
+	// TimeBudget stops starting mutants once the run has taken this long:
+	// the mutants not started yet are Skipped (Report.OverBudget counts
+	// them), the started ones finish. Zero is no budget. A budget makes
+	// the run's coverage of the mutants depend on the machine, so pair it
+	// with Previous, which then picks up where the last run stopped.
+	TimeBudget time.Duration
 	// Seed is the seed of the Sample selection: the same seed keeps the
 	// same mutants in every shard of a run and in every incremental run
 	// with the same seed. Zero is a seed like any other.
@@ -184,6 +197,9 @@ type Options struct {
 	bins []Binary
 	// hashes holds the hashes of each of bins' test functions, by name.
 	hashes []map[string]string
+	// execs holds, per bin, the test functions that start a process with
+	// os/exec (analyzeTests).
+	execs []map[string]bool
 	// sites holds the IDs of Mutants, which tell a traced site from a
 	// traced block.
 	sites map[string]bool
@@ -225,6 +241,7 @@ func (o Options) qualifyAll(rows []row) []string {
 // reach; Options.Sample keeps a fraction of the mutants, selected by a
 // hash of their ID and Seed, the rest reported Skipped.
 func Run(ctx context.Context, o Options) (*Report, error) {
+	start := time.Now()
 	if err := o.setup(); err != nil {
 		return nil, err
 	}
@@ -287,6 +304,8 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 
 	changed, scope := o.diffScope(tests)
+	lines := o.perLine(scope)
+	var overBudget atomic.Int64
 	report := &Report{BaselineMS: baseMS, TimeoutMS: maxTimeout.Milliseconds(), CountSuspect: o.CountSuspect, Tests: tests, Results: []Result{}}
 	if len(o.Mutants) > 0 {
 		report.Pkg = o.Mutants[0].Pkg
@@ -308,7 +327,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		// being executed.
 		if selectable(scope, m) {
 			samplable++
-			if o.keeps(m.ID) {
+			if o.keeps(m.ID) && (lines == nil || lines[m.ID]) {
 				kept++
 			}
 		}
@@ -325,7 +344,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			*r = Result{MutantID: m.ID, Status: Equivalent}
 		case !m.Viable:
 			*r = Result{MutantID: m.ID, Status: NotViable}
-		case !o.keeps(m.ID) && !m.Critical:
+		case (!o.keeps(m.ID) || (lines != nil && !lines[m.ID])) && !m.Critical:
 			*r = Result{MutantID: m.ID, Status: Skipped}
 		case len(reachers[m.ID]) == 0:
 			*r = Result{MutantID: m.ID, Status: NoCoverage}
@@ -333,11 +352,16 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		case len(infecters[m.ID]) == 0:
 			*r = Result{MutantID: m.ID, Status: Lived, NotInfected: true}
 			logger.Printf("%s %s %s:%d %s %q (no test infects it)", m.ID, r.Status, m.File, m.Line, m.Func, m.Description)
-		case cached && o.Only == nil && prev.FuncHash == m.FuncHash && o.reusable(m.ID, prev, o.qualifyAll(infecters[m.ID]), now, before):
+		case cached && o.Only == nil && prev.FuncHash == m.FuncHash && prev.DepsHash == m.DepsHash && o.reusable(m.ID, prev, o.qualifyAll(infecters[m.ID]), now, before):
 			*r = prev
 			logger.Printf("%s %s (previous)", m.ID, r.Status)
 		default:
 			g.Go(func() error {
+				if o.TimeBudget > 0 && time.Since(start) > o.TimeBudget {
+					*r = Result{MutantID: m.ID, Status: Skipped}
+					overBudget.Add(1)
+					return nil
+				}
 				timeout := o.mutantTimeout(o.qualifyAll(infecters[m.ID]), durations, maxTimeout)
 				res, err := o.runMutant(gctx, m.ID, infecters[m.ID], timeout, ref, previous[m.ID].KilledBy)
 				if err != nil {
@@ -354,10 +378,19 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 	for i, r := range results {
 		if r != nil {
-			r.Class, r.FuncHash, r.Critical = o.Mutants[i].Class, o.Mutants[i].FuncHash, o.Mutants[i].Critical
+			m := o.Mutants[i]
+			r.Class, r.FuncHash, r.DepsHash, r.Critical = m.Class, m.FuncHash, m.DepsHash, m.Critical
 			r.Changed = changed[r.MutantID]
 			report.Results = append(report.Results, *r)
 		}
+	}
+	if n := overBudget.Load(); n > 0 {
+		report.OverBudget = int(n)
+		logger.Printf("%d mutants skipped: the run exceeded its time budget of %s", n, o.TimeBudget)
+	}
+	report.Warnings = o.warnings(names)
+	for _, w := range report.Warnings {
+		logger.Printf("warning: %s", w)
 	}
 	report.accept(o.Accepted, o.Mutants)
 	report.total()
@@ -416,11 +449,12 @@ func (o *Options) setup() error {
 		o.bins = append(o.bins, b)
 	}
 	for _, b := range o.bins {
-		h, err := HashTests(b.Srcs)
+		h, execs, err := analyzeTests(b.Srcs)
 		if err != nil {
 			return err
 		}
 		o.hashes = append(o.hashes, h)
+		o.execs = append(o.execs, execs)
 	}
 	if o.TimeoutFactor == 0 {
 		o.TimeoutFactor = DefaultTimeoutFactor
@@ -547,6 +581,44 @@ func logSummary(logger *log.Logger, report *Report) {
 	if report.Totals.Suspicious > 0 {
 		logger.Printf("%d of %d mutants have an unconfirmed kill; see suspicious_by", report.Totals.Suspicious, report.Totals.Mutants)
 	}
+}
+
+// warnings lists what makes the run see less than it seems to: a test that
+// starts a process with os/exec (its kills and coverage miss the code
+// that process runs, the built binary not being the schemata's), and a
+// _test.go file of the package that the diff changes but that is not
+// among the test sources (Bazel's srcs or extra_tests forgot it).
+func (o Options) warnings(rows []row) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, rw := range rows {
+		top, _, _ := strings.Cut(rw.name, "/")
+		q := o.qualify(row{rw.bin, top})
+		if o.execs[rw.bin][top] && !seen[q] {
+			seen[q] = true
+			out = append(out, q+" starts a process with os/exec: mutants are not active in the binary it runs, so neither its kills nor its coverage include that code")
+		}
+	}
+	if o.InDiff == nil || len(o.TestSrcs) == 0 {
+		return out
+	}
+	dirs := map[string]bool{}
+	for _, m := range o.Mutants {
+		dirs[filepath.Dir(m.File)] = true
+	}
+	for _, tf := range o.InDiff.TestFiles() {
+		inPkg := false
+		for d := range dirs {
+			inPkg = inPkg || sameFile(path.Dir(tf), d)
+		}
+		listed := slices.ContainsFunc(o.bins, func(b Binary) bool {
+			return slices.ContainsFunc(b.Srcs, func(src string) bool { return sameFile(src, tf) })
+		})
+		if inPkg && !listed {
+			out = append(out, tf+" is changed by the diff but is not among the run's test sources (-test-srcs, the srcs of mutation_test): its tests ran against no mutant")
+		}
+	}
+	return out
 }
 
 // keptTraces returns, with Options.Only and Previous, the previous traces

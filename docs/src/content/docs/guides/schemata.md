@@ -38,7 +38,12 @@ are the same, so a new or rewritten test gets its chance at a survivor. `mutatio
 passes its `srcs`. The mutant's own function is checked too: `mutants.json` records each
 mutant's `func_hash` (the function as `go/printer` prints it, without comments), which the
 result carries, and a result whose function has changed since is executed again. An edit
-elsewhere in a function keeps its mutants' IDs but no longer their results.
+elsewhere in a function keeps its mutants' IDs but no longer their results. `deps_hash`
+extends it over what the function uses in its package, transitively: the functions and
+methods it calls (every method of the name for a call through an interface), and the
+package-level variables, constants and types it refers to, so changing a callee or a
+constant re-executes the mutants that depend on it too. Other packages are not hashed;
+the weekly full run still covers a change there.
 
 `run` first runs every top-level test on its own with `GOMUTANT_TRACE` set, which makes the
 `mut` runtime record the mutant sites the test reaches. Each mutant then runs only against
@@ -97,6 +102,12 @@ without being executed (`totals.not_infected` counts them): a boundary mutant su
 and a NaN count as infected, since the original and the mutant can still be told apart. `run
 -weak=false` (the `weak` attribute of `mutation_test`) runs every reaching row; the kill matrix
 is the same either way for deterministic tests.
+
+A test that starts a process with `os/exec` (itself or through a helper of its test files,
+read from `-test-srcs`) runs a built binary there, not the schemata test binary: no mutant is
+active in that process, so the test kills nothing and reaches nothing in the code it runs
+there. `report.json` lists such tests under `warnings`; a test of a CLI is better written
+against the function `main` calls.
 
 By default every row that can kill a mutant runs against it, so `killed_by` is a full row of
 the kill matrix, which `minimize` needs. A PR run wants the verdict only: `run -matrix=first`

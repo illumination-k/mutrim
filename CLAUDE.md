@@ -312,7 +312,8 @@ loading/analysis.
   test-file declarations it uses, transitively, and the testdata files its literals name;
   `run -test-srcs`), any other result while the reaching tests and their hashes are
   unchanged, and either only while the mutant's `func_hash` (its function printed without
-  comments, `mutator.FuncHash`) is the one the result carries. Weekly full run corrects
+  comments, `mutator.FuncHash`) and `deps_hash` (the same over the package-level
+  declarations it uses, transitively, `mutator/deps.go`) are the ones the result carries. Weekly full run corrects
   drift (a change in another package, or production code a test reaches through a
   function without mutants, is not hashed).
 - `run -matrix=first` (`Options.FirstKill`) stops a mutant at its first kill: the processes
@@ -331,6 +332,16 @@ loading/analysis.
 - Critical code (`gen -critical` globs, `//mutrim:critical` doc comment, `Mutant.Critical`):
   a critical survivor (suspects included) is in `critical_survivors` and fails
   `Threshold.Check` whatever the bounds, unless accepted; a sample never drops one.
+- `run -per-line` keeps one mutant per source line (lowest `sampleHash` with the seed, among
+  the selectable ones), on top of `-sample`; `-time-budget` skips the mutants not started
+  once the run has taken that long (`over_budget`).
+- `mutrim select-tests` (`runner.SelectTests`): from reports, mutants, blocks and a diff,
+  the rows reaching a mutant on an added line or the innermost block holding one, plus the
+  tests whose hash changed or are new, as a `-test.run` pattern; uncovered added lines are
+  `unmapped`.
+- `report.json` `warnings`: a test starting a process with `os/exec` (schemata are not
+  active there; from `analyzeTests`), and with `-in-diff` a changed `_test.go` of the package
+  that is no test source of the run (`Diff.TestFiles`).
 - With `-previous`, `report.json` carries `regressions` (`runner.CompareKills`): the mutants
   the previous run killed that now survive on an unchanged `func_hash`, with the killers that
   are gone, so deleting a redundant test can be checked; `-fail-on-regression` makes it a gate.
