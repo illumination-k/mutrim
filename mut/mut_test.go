@@ -203,10 +203,89 @@ func TestTraceRecordsReachedSites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Fields(string(data)), []string{"a", "b", "c", "d", "e"}; !slices.Equal(got, want) {
+	// c's helper evaluates its mutant too: "?c" reached, "!c" infected.
+	if got, want := strings.Fields(string(data)), []string{"a", "b", "?c", "!c", "d", "e"}; !slices.Equal(got, want) {
 		t.Errorf("trace = %v, want %v", got, want)
 	}
 	if newTracer("") != nil {
 		t.Error("an empty GOMUTANT_TRACE must disable tracing")
+	}
+}
+
+// A weak helper records "?id" when reached and "!id" once its mutant
+// computed another value; a site whose mutant never differs stays
+// uninfected, and the helper keeps returning the original.
+func TestTraceRecordsInfection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "trace")
+	prev := trace
+	trace = newTracer(path)
+	t.Cleanup(func() { trace = prev })
+	setActive(t, "")
+
+	check := func(name string, got, want any) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s = %v, want the original %v", name, got, want)
+		}
+	}
+	// Boundary mutant never infected: 1 < 5 and 1 <= 5 agree.
+	check("cmp", Cmp("cmp-same", 1, 5, "<", "<="), true)
+	// Infected on the boundary.
+	check("cmp", Cmp("cmp-diff", 5, 5, "<", "<="), false)
+	check("cmp", Cmp("cmp-diff", 5, 5, "<", "<="), false)
+	check("arith", Arith("arith-same", 3, 0, "+", "-"), 3)
+	check("arith", Arith("arith-diff", 3, 1, "+", "-"), 4)
+	check("arith", Arith("arith-div0", 3, 0, "*", "/"), 0)
+	check("arith", Arith("arith-negzero", 0.0, 0.0, "+", "-"), 0.0)
+	check("arithint", ArithInt("mod-same", 4, 4, "%", "-"), 0)
+	check("arithint", ArithInt("mod-div0", 4, 0, "*", "%"), 0)
+	check("bit", Bit("bit-same", 6, 6, "&", "|"), 6)
+	check("shift", Shift("shift-same", 0, 1, "<<", ">>"), 0)
+	check("shift", Shift("shift-diff", 8, 1, "<<", ">>"), 16)
+	check("neg", Neg("neg-same", 0), 0)
+	check("neg", Neg("neg-float", 0.0), 0.0)
+	check("cond", Cond("cond-same", true, true), true)
+	check("cond", Cond("cond-diff", true, false), true)
+
+	data, err := os.ReadFile(path) //nolint:gosec // test-controlled path
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := map[string]bool{}
+	for l := range strings.FieldsSeq(string(data)) {
+		if lines[l] {
+			t.Errorf("%s written twice", l)
+		}
+		lines[l] = true
+	}
+	for _, id := range []string{"cmp-same", "arith-same", "mod-same", "bit-same", "shift-same", "neg-same", "cond-same"} {
+		if !lines["?"+id] || lines["!"+id] {
+			t.Errorf("%s: want reached and not infected, trace %v", id, lines)
+		}
+	}
+	for _, id := range []string{"cmp-diff", "arith-diff", "arith-div0", "arith-negzero", "mod-div0", "shift-diff", "neg-float", "cond-diff"} {
+		if !lines["?"+id] || !lines["!"+id] {
+			t.Errorf("%s: want reached and infected, trace %v", id, lines)
+		}
+	}
+}
+
+// The selected mutant computes its own value under a trace, and is traced
+// as a plain reach: there is nothing to compare it with.
+func TestTraceActiveWeakSite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "trace")
+	prev := trace
+	trace = newTracer(path)
+	t.Cleanup(func() { trace = prev })
+	setActive(t, "m")
+	if !Cmp("m", 5, 5, "<", "<=") || Arith("m", 3, 1, "+", "-") != 2 || Cond("m", true, false) {
+		t.Error("the active mutant must compute the mutant's value")
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // test-controlled path
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(data)); !slices.Equal(got, []string{"m"}) {
+		t.Errorf("trace = %v, want [m]", got)
 	}
 }

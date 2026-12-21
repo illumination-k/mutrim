@@ -32,7 +32,10 @@ SHA-256 of its function's source, and a result is copied forward only while its 
 unchanged: a KILLED / TIMEOUT while every test in `killed_by` still exists, reaches the mutant
 and has the same hash; any other result while the tests reaching the mutant and their hashes
 are the same, so a new or rewritten test gets its chance at a survivor. `mutation_test`
-passes its `srcs`.
+passes its `srcs`. The mutant's own function is checked too: `mutants.json` records each
+mutant's `func_hash` (the function as `go/printer` prints it, without comments), which the
+result carries, and a result whose function has changed since is executed again. An edit
+elsewhere in a function keeps its mutants' IDs but no longer their results.
 
 `run` first runs every top-level test on its own with `GOMUTANT_TRACE` set, which makes the
 `mut` runtime record the mutant sites the test reaches. Each mutant then runs only against
@@ -78,6 +81,31 @@ test failed against and whose tests reached exactly the sites they reach without
 equivalence; Schuler & Zeller, STVR 2013). Neither counts towards the score; `run
 -count-suspect` (the `count_suspect` attribute of `mutation_test`) counts suspects as survivors
 again, in the score, the weak spots and the exported reports.
+
+Reaching a site is not enough to kill its mutant: the test must also make the mutant compute
+another value there (weak mutation, the Infect step of RIPR). The helpers whose mutant is a
+side-effect-free function of operands they already hold (`mut.Cmp`, `Arith`, `ArithInt`,
+`Bit`, `Shift`, `Neg`, `Cond`) evaluate the mutant too during the trace, and record whether the
+two values ever differed. A row that reaches such a site without infecting it lists the site
+under `uninfected` in `tests[]` and is not run against that mutant: it would run exactly as it
+does without it. A mutant no reaching row infects is `LIVED` with `"not_infected": true`
+without being executed (`totals.not_infected` counts them): a boundary mutant such as `>=` →
+`>` that no test feeds the boundary value. A floating-point zero, an integer division by zero
+and a NaN count as infected, since the original and the mutant can still be told apart. `run
+-weak=false` (the `weak` attribute of `mutation_test`) runs every reaching row; the kill matrix
+is the same either way for deterministic tests.
+
+By default every row that can kill a mutant runs against it, so `killed_by` is a full row of
+the kill matrix, which `minimize` needs. A PR run wants the verdict only: `run -matrix=first`
+(the `matrix` attribute of `mutation_test`, `mutrim test -matrix=first`) runs the processes
+holding a row that killed the mutant in `-previous` first, then the fastest, each with
+`-test.failfast`, and stops at the first kill. A result killed before every reaching row ran
+is `"partial": true`, its `killed_by` a subset of the killers. A later first-kill run copies a
+partial result forward as it does any other; a full run executes it again, so a periodic full
+run (a weekly job, say) rebuilds the matrix the PR runs left partial. `minimize` still covers
+partial kills (each is a subset of the true killers, so every redundant verdict holds), counts
+them in `totals.partial` and warns that the essential tests and dominators assume full rows.
+Building the full matrix costs 1.1 to 2.5 times a first-kill run in mutator's measurements.
 
 `run -subtests` makes each subtest a row of that matrix instead of its parent: the baseline
 run names them (`=== RUN TestParse/empty_input`), each is traced on its own with

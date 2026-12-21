@@ -88,6 +88,11 @@ type Test struct {
 	// Sites lists the IDs of the mutants whose site the test reaches; only
 	// these can be killed by it.
 	Sites []string `json:"sites"`
+	// Uninfected lists the sites among Sites whose mutant never computed
+	// another value than the original while the test ran (weak mutation,
+	// see mut): the test runs exactly as it would with the mutant active,
+	// so it cannot kill it, and the mutant is not run against it.
+	Uninfected []string `json:"uninfected,omitempty"`
 	// Blocks lists the IDs of the blocks (mutator.Block) the test reaches:
 	// the rest of its trace, which covers code with no mutant site too.
 	Blocks []string `json:"blocks"`
@@ -116,12 +121,20 @@ type Result struct {
 	// Class is the mutant's class (mutator.Mutant.Class), which
 	// Totals.Classes groups the score by.
 	Class string `json:"class,omitempty"`
+	// FuncHash is the hash of the mutant's function the result was
+	// observed with (mutator.Mutant.FuncHash). Options.Previous copies the
+	// result forward only while it is unchanged.
+	FuncHash string `json:"func_hash,omitempty"`
 	// TestsRun counts the rows (see Test) that ran: those reaching the
 	// mutant's site, fewer when a panic stopped the run early.
 	TestsRun int `json:"tests_run"`
 	// KilledBy lists the rows that failed, or on a timeout the ones that
 	// never finished, and whose failure Options.ConfirmKills reproduced.
 	KilledBy []string `json:"killed_by,omitempty"`
+	// Partial says the run stopped at the first kill (Options.FirstKill)
+	// before every row that reaches the mutant ran: KilledBy is a subset
+	// of its killers, so the result is no full row of the kill matrix.
+	Partial bool `json:"partial,omitzero"`
 	// SuspiciousBy lists the rows whose failure is not trusted: a kill a
 	// rerun did not reproduce (mutmut's SUSPICIOUS), or any failure of a
 	// row Test.Flaky marks. They are no kills, so a mutant only these
@@ -131,6 +144,11 @@ type Result struct {
 	// TimeoutMS is the timeout each of the mutant's test processes ran
 	// under, so a TIMEOUT can be audited; zero when nothing ran.
 	TimeoutMS int64 `json:"timeout_ms,omitzero"`
+	// NotInfected marks a LIVED mutant that was not executed: tests reach
+	// its site, but none made its mutant compute another value than the
+	// original (Test.Uninfected), so none can kill it. A test with an
+	// input that tells the two apart (a boundary value) is missing.
+	NotInfected bool `json:"not_infected,omitzero"`
 	// Changed says the mutant lies on a line the diff scoping the run
 	// adds (Options.InDiff), as opposed to one only its tests reach.
 	Changed bool `json:"changed,omitzero"`
@@ -151,7 +169,10 @@ type Totals struct {
 	Mutants int `json:"mutants"`
 	Killed  int `json:"killed"`
 	Lived   int `json:"lived"`
-	Timeout int `json:"timeout"`
+	// NotInfected counts the LIVED mutants no reaching test infected
+	// (Result.NotInfected); they are part of Lived.
+	NotInfected int `json:"not_infected"`
+	Timeout     int `json:"timeout"`
 	// RunError counts the mutants whose run died from infrastructure: no
 	// test failed, so nothing the run observed says anything about them.
 	// They count towards no score and are never copied forward.
@@ -221,6 +242,74 @@ type Report struct {
 	Tests        []Test   `json:"tests"`
 	Results      []Result `json:"results"`
 	Totals       Totals   `json:"totals"`
+	// Regressions compares the run with Options.Previous; nil without
+	// one, so a missing comparison is never read as "nothing regressed".
+	Regressions *Regressions `json:"regressions,omitempty"`
+}
+
+// Regressions lists the mutants a previous run killed that this run no
+// longer does although their function is unchanged: the tests lost
+// detection power, typically because a test was deleted or weakened
+// (mutator's --include-test-changes). It checks a minimized suite.
+type Regressions struct {
+	// Compared counts the mutants the previous run killed whose function
+	// is unchanged (both results carry the same FuncHash) and that this
+	// run scored.
+	Compared int          `json:"compared"`
+	Mutants  []Regression `json:"mutants"`
+}
+
+// Regression is one mutant that lost its kill.
+type Regression struct {
+	MutantID string `json:"mutant_id"`
+	// Was is the previous status (KILLED or TIMEOUT), Now this run's.
+	Was Status `json:"was"`
+	Now Status `json:"now"`
+	// KilledBy are the previous killers, Missing those of them that are
+	// no row of this run any more (deleted or renamed).
+	KilledBy []string `json:"killed_by"`
+	Missing  []string `json:"missing,omitempty"`
+}
+
+// CompareKills returns the Regressions of cur against prev: every mutant
+// prev killed (KILLED or TIMEOUT) that cur scores as a survivor
+// (Report.Survived, NO_COVERAGE included) while both results carry the
+// same non-empty FuncHash. A changed function, or a mutant cur did not
+// score (SKIPPED, RUN_ERROR, ...), is no comparison.
+func CompareKills(prev, cur *Report) *Regressions {
+	was := map[string]Result{}
+	for _, r := range prev.Results {
+		if r.Status == Killed || r.Status == Timeout {
+			was[r.MutantID] = r
+		}
+	}
+	rows := map[string]bool{}
+	for _, t := range cur.Tests {
+		rows[t.Name] = true
+	}
+	out := &Regressions{Mutants: []Regression{}}
+	for _, r := range cur.Results {
+		p, ok := was[r.MutantID]
+		if !ok || r.FuncHash == "" || p.FuncHash != r.FuncHash {
+			continue
+		}
+		survived := cur.Survived(r.Status) || r.Status == SuspectEquivalent
+		if !survived && r.Status != Killed && r.Status != Timeout {
+			continue // not scored this time
+		}
+		out.Compared++
+		if !survived {
+			continue
+		}
+		reg := Regression{MutantID: r.MutantID, Was: p.Status, Now: r.Status, KilledBy: p.KilledBy}
+		for _, k := range p.KilledBy {
+			if !rows[k] {
+				reg.Missing = append(reg.Missing, k)
+			}
+		}
+		out.Mutants = append(out.Mutants, reg)
+	}
+	return out
 }
 
 // ReadReport loads a report written by an earlier run.
@@ -246,6 +335,13 @@ func Merge(reports ...*Report) *Report {
 	for _, r := range reports {
 		m.CountSuspect = m.CountSuspect || r.CountSuspect
 		m.Results = append(m.Results, r.Results...)
+		if r.Regressions != nil {
+			if m.Regressions == nil {
+				m.Regressions = &Regressions{Mutants: []Regression{}}
+			}
+			m.Regressions.Compared += r.Regressions.Compared
+			m.Regressions.Mutants = append(m.Regressions.Mutants, r.Regressions.Mutants...)
+		}
 	}
 	m.total()
 	m.Totals.Sampled = 1 // the driver runs no sample
@@ -275,6 +371,9 @@ func (r *Report) total() {
 			t.Killed++
 		case Lived:
 			t.Lived++
+			if res.NotInfected {
+				t.NotInfected++
+			}
 		case Timeout:
 			t.Timeout++
 		case RunError:

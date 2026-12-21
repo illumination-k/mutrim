@@ -40,19 +40,22 @@ is copied forward while the tests it was observed with are unchanged (see `-test
 [Schemata runs](../schemata/); `mutrim test` passes the package's `_test.go` files).
 Add `.mutrim/` to `.gitignore`.
 
-| Flag                 | Meaning                                                                                                            |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `-out`               | output directory (default `.mutrim`)                                                                               |
-| `-previous`          | directory of the earlier run whose results are copied forward (default `.mutrim`); `-previous=` runs all           |
-| `-operators`         | operators, as `gen -operators`                                                                                     |
-| `-in-diff <ref>`     | scope the run to `git diff --merge-base <ref>`, as `run -in-diff` with the commit-relevant mutants                 |
-| `-threshold`         | fail, after writing every output, when the combined `score` is below it                                            |
-| `-threshold-covered` | the same for the combined `covered_score`                                                                          |
-| `-skip-failing`      | run without the tests that fail on their own instead of stopping, as `run -skip-failing`                           |
-| `-p`                 | packages built and run at once (default GOMAXPROCS)                                                                |
-| `-jobs`              | test processes per package (default GOMAXPROCS / `-p`)                                                             |
-| `-minimize`          | write `minimize.json` over every package (`minimize -blocks`)                                                      |
-| `-report`            | comma-separated: `stryker` (`mutation-report.json`), `html` (`mutation-report.html`), `github` (`annotations.txt`) |
+| Flag                  | Meaning                                                                                                            |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `-out`                | output directory (default `.mutrim`)                                                                               |
+| `-previous`           | directory of the earlier run whose results are copied forward (default `.mutrim`); `-previous=` runs all           |
+| `-operators`          | operators, as `gen -operators`                                                                                     |
+| `-in-diff <ref>`      | scope the run to `git diff --merge-base <ref>`, as `run -in-diff` with the commit-relevant mutants                 |
+| `-threshold`          | fail, after writing every output, when the combined `score` is below it                                            |
+| `-threshold-covered`  | the same for the combined `covered_score`                                                                          |
+| `-matrix`             | `full` (default) or `first`: stop each mutant at its first kill, as `run -matrix`                                  |
+| `-weak`               | skip the tests that reach a mutant's site without infecting it (default on), as `run -weak`                        |
+| `-fail-on-regression` | fail, after writing every output, when a mutant a previous report killed survives on an unchanged function         |
+| `-skip-failing`       | run without the tests that fail on their own instead of stopping, as `run -skip-failing`                           |
+| `-p`                  | packages built and run at once (default GOMAXPROCS)                                                                |
+| `-jobs`               | test processes per package (default GOMAXPROCS / `-p`)                                                             |
+| `-minimize`           | write `minimize.json` over every package (`minimize -blocks`)                                                      |
+| `-report`             | comma-separated: `stryker` (`mutation-report.json`), `html` (`mutation-report.html`), `github` (`annotations.txt`) |
 
 `-minimize` and `-report` write the combined `mutants.json` and `blocks.json` to `-out`
 and run `minimize` and `report` over every package's report. GitHub reads annotations from

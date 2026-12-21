@@ -3,6 +3,7 @@ package runner
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -78,8 +79,29 @@ func TestReusable(t *testing.T) {
 		"survivor, test swapped":    {lived, []string{"TestA", "TestC"}, map[string]Test{"TestA": before["TestA"], "TestC": {Hash: "b"}}, false},
 		"run error is never reused": {Result{Status: RunError}, []string{"TestA", "TestB"}, before, false},
 	} {
-		if got := reusable("m", tc.prev, tc.reaching, tc.now, before); got != tc.want {
+		if got := (Options{}).reusable("m", tc.prev, tc.reaching, tc.now, before); got != tc.want {
 			t.Errorf("%s: reusable = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// killOrder runs the groups holding a previous killer first, then the
+// fastest; groups of another binary are qualified by its package.
+func TestKillOrder(t *testing.T) {
+	o := Options{bins: []Binary{{}, {Pkg: "x"}}}
+	ref := baseline{durations: map[string]int64{"TestSlow": 50, "TestFast": 1, "TestKiller/a": 30, "TestKiller/b": 30, "x.TestOther": 5}}
+	groups := []group{
+		{bin: 0, rows: []string{"TestSlow"}},
+		{bin: 0, rows: []string{"TestKiller/a", "TestKiller/b"}},
+		{bin: 1, rows: []string{"TestOther"}},
+		{bin: 0, rows: []string{"TestFast"}},
+	}
+	o.killOrder(groups, []string{"TestKiller/b"}, ref)
+	got := make([]string, 0, len(groups))
+	for _, g := range groups {
+		got = append(got, g.rows[0])
+	}
+	if want := []string{"TestKiller/a", "TestFast", "TestOther", "TestSlow"}; !slices.Equal(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
 	}
 }

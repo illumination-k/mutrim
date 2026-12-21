@@ -81,7 +81,7 @@ The tool lives in this repo; it is consumed from a separate Bazel monorepo via
 | Package    | Responsibility                                                                                                                                                                                                                                                                                                                                                      | Depends on                          |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | `mutator`  | AST rewriting (`go/ast` + `go/format`), `go/types` pre-check, inline `//mutrim:disable` directives, external mutants (`GenerateExtra`), `mutants.json` / `blocks.json` output, schemata lowering. Bazel-independent                                                                                                                                                 | `go/ast`, `go/types`, `go/packages` |
-| `mut`      | Runtime imported by schemata sources; reads `GOMUTANT_ID` once, identity when unset; `GOMUTANT_TRACE` records reached sites, and blocks through `Reach`; `Source` embeds `mut.go` for injection                                                                                                                                                                     | stdlib only                         |
+| `mut`      | Runtime imported by schemata sources; reads `GOMUTANT_ID` once, identity when unset; `GOMUTANT_TRACE` records reached sites (and whether a weak helper's mutant was infected), and blocks through `Reach`; `Source` embeds `mut.go` for injection                                                                                                                   | stdlib only                         |
 | `runner`   | Per-test trace run, re-exec a test binary per mutant against the tests reaching it, other packages' test binaries (`-extra-test`), subtest rows (`-subtests`), confirmation reruns (`-confirm-kills` / `-confirm-baseline`), failing tests skipped (`-skip-failing`), sharding, random sampling (`-sample`), `-jobs` parallel processes, `report.json`, incremental | `mutator` (for `Mutant`)            |
 | `criteria` | `Criterion` interface with `SiteCoverage` / `BlockCoverage` / `Mutation` implementations, `Mutation.Dominators`; `Compose` → weighted test × requirement `Matrix`                                                                                                                                                                                                   | `bits-and-blooms/bitset`            |
 | `minimize` | Weighted greedy set cover, subsumption per redundant test, essential/unique reporting (`Exclusives`), protection rules (name regexp, `//mutrim:keep` tag)                                                                                                                                                                                                           | `criteria`, `bitset`, `go/parser`   |
@@ -235,6 +235,14 @@ overlay (`mut.Source`, `Lower`'s runtime path), so the target's `go.mod` never c
   `if`/`else`/`for`/`range` bodies, `case` and `select` clauses), a trace-only site that is
   never a mutant. The runner files a traced ID that is no mutant's under `tests[].blocks`; the
   suspect-equivalent check compares sites and blocks. Blocks ignore every gen filter.
+- Weak mutation (the Infect step of RIPR): the helpers whose mutant is a side-effect-free
+  function of their operands (`Arith`, `ArithInt`, `Cmp`, `Bit`, `Shift`, `Neg`, `Cond`)
+  evaluate the mutant too in a traced process and write `?id` when reached, `!id` once it
+  computed another value. A row reaching a `?` site it never infected lists it in
+  `tests[].uninfected` and does not run against that mutant; a mutant no reaching row infects
+  is LIVED with `not_infected`, unexecuted. A floating-point zero and an integer division by
+  zero count as infected. `run -weak=false` runs every reaching row. The untraced path keeps
+  the identity build's cost: each helper branches to a `*Traced` twin when tracing.
 - The rows of the matrix are the top-level tests, or with `run -subtests` (the `subtests`
   attribute of `mutation_test`) every subtest, so `minimize` can judge a table row. The
   baseline's `-test.v` output names the rows; a row is traced with an element-wise
@@ -301,8 +309,19 @@ loading/analysis.
 - Mutant IDs are content hashes (function name + AST path + operator), not positions, so the
   runner can do incremental re-runs from the previous `report.json`: a kill is copied forward
   while its killers keep their `tests[].hash` (SHA-256 of the test function, `run
-  -test-srcs`), any other result while the reaching tests and their hashes are unchanged.
-  Weekly full run corrects drift (a helper a test calls is not hashed).
+  -test-srcs`), any other result while the reaching tests and their hashes are unchanged,
+  and either only while the mutant's `func_hash` (its function printed without comments,
+  `mutator.FuncHash`) is the one the result carries. Weekly full run corrects drift (a
+  helper a test calls is not hashed).
+- `run -matrix=first` (`Options.FirstKill`) stops a mutant at its first kill: the processes
+  holding a previous killer first, then the fastest, each with `-test.failfast` (not the
+  `-confirm-kills` reruns). A kill before every row ran is `partial`; a full run re-executes
+  it (`reusable`), a first-kill run copies it. `minimize` covers partial kills (a subset of
+  the killers keeps every redundant verdict sound) and counts them in `totals.partial`.
+- With `-previous`, `report.json` carries `regressions` (`runner.CompareKills`): the mutants
+  the previous run killed that now survive on an unchanged `func_hash`, with the killers that
+  are gone, so deleting a redundant test can be checked; `-fail-on-regression` makes it a gate.
+  No previous report leaves it absent, never "nothing lost".
 - With `GOMUTANT_ID` unset, schemata source must behave identically to the original; keep a
   test that asserts this.
 - Several mutants can sit on one node (the two `assignop` mutants of `x += y`, every mutant

@@ -377,9 +377,12 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	confirmKills := fs.Int("confirm-kills", 1, "rerun a mutant's killing tests until each has failed this many runs; a kill that does not reproduce is recorded in suspicious_by instead of killed_by")
 	confirmBaseline := fs.Int("confirm-baseline", 1, "run each test this many times while tracing; one that fails in some runs and passes in others is marked flaky, and its failures are never kills")
 	skipFailing := fs.Bool("skip-failing", false, "record a test that fails without a mutant as \"status\": \"failing\" and run the mutants without it, instead of failing the run; the run fails only when no test passes")
+	matrix := fs.String("matrix", "full", matrixUsage)
+	weak := fs.Bool("weak", true, "skip a test for a mutant whose site it reaches but never infects (the mutant computes the same value there), and report a mutant no reaching test infects LIVED with not_infected, unexecuted; -weak=false runs every reaching test")
 	countSuspect := fs.Bool("count-suspect", false, "count SUSPECT_EQUIVALENT mutants (survivors whose tests reached the same sites as without them) as survivors in the score and the reports")
 	threshold := fs.Float64("threshold", 0, "fail after writing the report when the score is below this (0..1); 0 is off")
 	thresholdCovered := fs.Float64("threshold-covered", 0, "fail after writing the report when the score over the covered mutants (covered_score) is below this (0..1); 0 is off")
+	failOnRegression := fs.Bool("fail-on-regression", false, "fail after writing the report when a mutant -previous killed survives with its function unchanged (report.json regressions): the tests lost detection power, as after deleting a redundant test; without -previous there is nothing to compare and the run passes")
 	dir := fs.String("dir", "", "working directory for the test binary")
 	jobs := fs.Int("jobs", 0, "test processes run at once, while tracing and while running the mutants (default: GOMAXPROCS)")
 	var extra []runner.Binary
@@ -421,14 +424,18 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	if th.Score < 0 || th.Score > 1 || th.Covered < 0 || th.Covered > 1 {
 		return errors.New("run: -threshold and -threshold-covered must be between 0 and 1")
 	}
+	firstKill, err := parseMatrix(*matrix)
+	if err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
 
 	opts := runner.Options{
 		TestBin: *testBin, ExtraTests: extra, Dir: *dir, Args: fs.Args(), Subtests: *subtests,
-		ConfirmKills: *confirmKills, ConfirmBaseline: *confirmBaseline, SkipFailing: *skipFailing, CountSuspect: *countSuspect,
+		ConfirmKills: *confirmKills, ConfirmBaseline: *confirmBaseline, SkipFailing: *skipFailing, CountSuspect: *countSuspect, NoWeak: !*weak, FirstKill: firstKill,
 		Sample: *sample, Seed: *seed,
 		Timeout: *timeout, TimeoutFactor: *timeoutFactor, TimeoutConst: *timeoutConst, MinTimeout: *minTimeout, Jobs: *jobs, Log: stderr,
 	}
-	if err := readJSON(*mutantsPath, &opts.Mutants); err != nil {
+	if err = readJSON(*mutantsPath, &opts.Mutants); err != nil {
 		return err
 	}
 	if *tests != "" {
@@ -438,19 +445,16 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		opts.TestSrcs = strings.Split(*testSrcs, ",")
 	}
 	if *previous != "" {
-		var err error
 		if opts.Previous, err = runner.ReadReport(*previous); err != nil {
 			return err
 		}
 	}
 	if *inDiff != "" {
-		var err error
 		if opts.InDiff, err = runner.ReadDiff(*inDiff); err != nil {
 			return err
 		}
 		opts.DiffExpand = *diffExpand
 	}
-	var err error
 	if opts.Shard, opts.Shards, err = shardEnv(); err != nil {
 		return err
 	}
@@ -467,14 +471,48 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	if err := writeJSON(*out, stdout, rep); err != nil {
 		return err
 	}
-	if err := th.Check(rep); err != nil {
+	return gate(th, *failOnRegression, rep, stderr)
+}
+
+// gate checks a written report against the run's bounds: the thresholds,
+// and with failOnRegression the kills it lost against -previous.
+func gate(th runner.Threshold, failOnRegression bool, rep *runner.Report, stderr io.Writer) error {
+	errs := []error{th.Check(rep)}
+	if failOnRegression {
+		switch reg := rep.Regressions; {
+		case reg == nil:
+			_, _ = fmt.Fprintln(stderr, "mutrim: -fail-on-regression: no previous report, so no comparison was made")
+		case len(reg.Mutants) > 0:
+			ids := make([]string, len(reg.Mutants))
+			for i, m := range reg.Mutants {
+				ids[i] = m.MutantID
+			}
+			errs = append(errs, fmt.Errorf("%d of %d mutants the previous run killed survive with their function unchanged: %s", len(ids), reg.Compared, strings.Join(ids, ", ")))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
 		return thresholdError{err}
 	}
 	return nil
 }
 
-// thresholdError is a run that completed, report written, but whose score
-// is below `run -threshold` or `-threshold-covered`.
+// matrixUsage documents `run -matrix` and `test -matrix`.
+const matrixUsage = `"full" runs every test that can kill a mutant, which minimize needs; "first" stops at the first kill, the previous run's killers first, and marks such a result partial (a PR run wants the verdict; a later full run rebuilds the partial rows)`
+
+// parseMatrix reads a -matrix value: whether to stop at the first kill.
+func parseMatrix(v string) (firstKill bool, err error) {
+	switch v {
+	case "full":
+		return false, nil
+	case "first":
+		return true, nil
+	}
+	return false, fmt.Errorf("-matrix %q: want \"full\" or \"first\"", v)
+}
+
+// thresholdError is a run that completed, report written, but that fails
+// its gate: a score below `run -threshold` or `-threshold-covered`, or a
+// lost kill with `-fail-on-regression`.
 type thresholdError struct{ error }
 
 // minimizeOutput is the JSON of `mutrim minimize`.
@@ -503,6 +541,12 @@ type minimizeTotals struct {
 	Dominators int `json:"dominators"`
 	// Survived counts the mutants the reports score as survivors.
 	Survived int `json:"survived"`
+	// Partial counts the killed mutants whose killers a `run -matrix=first`
+	// recorded only in part. A cover over them still kills every mutant
+	// (each partial row is a subset of its killers), so the redundant
+	// verdicts hold, but a test reported essential for one may not be the
+	// only killer, and the dominators are computed over the subsets.
+	Partial int `json:"partial"`
 	// DominatorScore is dominators / (dominators + survived): the score
 	// with each survivor its own dominator, so the trivial variants of a
 	// site a test kills together no longer inflate it.
@@ -616,9 +660,13 @@ func runMinimize(args []string, stdout, stderr io.Writer) error {
 	}
 	res := minimize.Greedy(matrix, minimize.Options{Protected: protected})
 	minimize.Exclusives(matrix, &res)
+	totals := totalsOf(reports, survived, kills, dominators)
+	if totals.Partial > 0 {
+		_, _ = fmt.Fprintf(stderr, "mutrim: minimize: %d kills are partial rows (run -matrix=first); essential tests and dominators assume full rows, so rebuild them with -matrix=full before deleting tests\n", totals.Partial)
+	}
 	result := minimizeOutput{
 		Result:    res,
-		Totals:    totalsOf(reports, survived, kills, dominators),
+		Totals:    totals,
 		WeakSpots: []runner.Spot{},
 		Uncovered: []runner.Gap{},
 		Flaky:     slices.Sorted(maps.Keys(flaky)),
@@ -669,14 +717,18 @@ func readMinimizeInput(path string) (*runner.Report, *ingest.Observations, error
 func totalsOf(reports []*runner.Report, survived map[string]bool, kills, dominators criteria.Mutation) minimizeTotals {
 	killed := kills.Mutants()
 	survived = maps.Clone(survived)
+	partial := map[string]bool{}
 	for _, r := range reports {
 		for _, res := range r.Results {
 			if r.Survived(res.Status) {
 				survived[res.MutantID] = true
 			}
+			if res.Partial {
+				partial[res.MutantID] = true
+			}
 		}
 	}
-	t := minimizeTotals{Killed: len(killed), Dominators: len(dominators.Mutants()), Survived: len(survived)}
+	t := minimizeTotals{Killed: len(killed), Dominators: len(dominators.Mutants()), Survived: len(survived), Partial: len(partial)}
 	if t.Dominators+t.Survived > 0 {
 		t.DominatorScore = float64(t.Dominators) / float64(t.Dominators+t.Survived)
 	}

@@ -14,11 +14,22 @@
 // tests execute which mutant, so each mutant is run only against those.
 // Reach records a block the same way; it is a trace-only site, never a
 // mutant, which gives the runner per-test block coverage.
+//
+// The trace also records weak mutation (Howden 1982; the Infect step of
+// RIPR): a helper whose mutant is a side-effect-free function of operands
+// it already holds (Arith, ArithInt, Cmp, Bit, Shift, Neg, Cond) evaluates
+// the mutant too while its own is not selected, and records whether the
+// two values ever differed. A trace line is the bare ID for a reached
+// site or block, "?ID" for a site reached by such a helper, and "!ID" once
+// that site's mutant computed another value than the original. A test
+// that reaches a "?" site and never infects it runs exactly as it would
+// with the mutant active, so it cannot kill the mutant.
 package mut
 
 import (
 	"os"
 	"sync"
+	"sync/atomic"
 )
 
 // active is the mutant selected for this process, read once at init.
@@ -73,9 +84,51 @@ func (t *tracer) record(id string) {
 	if _, seen := t.seen.LoadOrStore(id, struct{}{}); seen {
 		return
 	}
+	t.write(id)
+}
+
+func (t *tracer) write(line string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	_, _ = t.file.WriteString(id + "\n") // best effort: a lost line only widens the runner's narrowing
+	_, _ = t.file.WriteString(line + "\n") // best effort: a lost line only widens the runner's narrowing
+}
+
+// weak records that the weak site id was reached and returns its
+// infection flag, nil once set: the helper then need not evaluate the
+// mutant again. A repeat visit is one lock-free read, as for record.
+func (t *tracer) weak(id string) *atomic.Bool {
+	v, seen := t.seen.Load(id)
+	if !seen {
+		var loaded bool
+		if v, loaded = t.seen.LoadOrStore(id, new(atomic.Bool)); !loaded {
+			t.write("?" + id)
+		}
+	}
+	if f, ok := v.(*atomic.Bool); ok && !f.Load() {
+		return f
+	}
+	return nil
+}
+
+// infect records that the mutant of the weak site id, whose flag is f,
+// computed another value than the original.
+func (t *tracer) infect(id string, f *atomic.Bool) {
+	if f.CompareAndSwap(false, true) {
+		t.write("!" + id)
+	}
+}
+
+// differs reports whether a numeric mutant value w is observably another
+// value than v. A floating-point zero counts as different, since -0 and
+// +0 compare equal but 1/x tells them apart.
+func differs[T Number](v, w T) bool {
+	return v != w || (v == 0 && fractional[T]())
+}
+
+// fractional reports whether T is a floating-point or complex type.
+func fractional[T Number]() bool {
+	var one T = 1
+	return one/2 != 0
 }
 
 // Number is the type set on which the arithmetic helpers and Inc/Dec are
@@ -102,10 +155,30 @@ type Ordered interface {
 // operators are spelled as in Go source: "+", "-", "*", "/". Use ArithInt
 // when either operator is "%".
 func Arith[T Number](id string, a, b T, orig, mutant string) T {
-	if Active(id) {
+	if trace != nil {
+		return arithTraced(id, a, b, orig, mutant)
+	}
+	if active == id {
 		orig = mutant
 	}
-	switch orig {
+	return arith(orig, a, b)
+}
+
+func arithTraced[T Number](id string, a, b T, orig, mutant string) T {
+	if active == id {
+		trace.record(id)
+		return arith(mutant, a, b)
+	}
+	v := arith(orig, a, b)
+	// An integer division by zero panics where the original did not.
+	if f := trace.weak(id); f != nil && (b == 0 && mutant == "/" || differs(v, arith(mutant, a, b))) {
+		trace.infect(id, f)
+	}
+	return v
+}
+
+func arith[T Number](op string, a, b T) T {
+	switch op {
 	case "+":
 		return a + b
 	case "-":
@@ -115,27 +188,65 @@ func Arith[T Number](id string, a, b T, orig, mutant string) T {
 	case "/":
 		return a / b
 	}
-	panic("mut: unsupported arithmetic operator " + orig)
+	panic("mut: unsupported arithmetic operator " + op)
 }
 
 // ArithInt is Arith for integer operands and additionally supports "%".
 func ArithInt[T Integer](id string, a, b T, orig, mutant string) T {
-	if Active(id) {
+	if trace != nil {
+		return arithIntTraced(id, a, b, orig, mutant)
+	}
+	if active == id {
 		orig = mutant
 	}
-	if orig == "%" {
+	return arithInt(orig, a, b)
+}
+
+func arithIntTraced[T Integer](id string, a, b T, orig, mutant string) T {
+	if active == id {
+		trace.record(id)
+		return arithInt(mutant, a, b)
+	}
+	v := arithInt(orig, a, b)
+	if f := trace.weak(id); f != nil && (b == 0 && (mutant == "/" || mutant == "%") || v != arithInt(mutant, a, b)) {
+		trace.infect(id, f)
+	}
+	return v
+}
+
+func arithInt[T Integer](op string, a, b T) T {
+	if op == "%" {
 		return a % b
 	}
-	return Arith(id, a, b, orig, orig)
+	return arith(op, a, b)
 }
 
 // Cmp evaluates `a orig b`, or `a mutant b` when id is active, for the
 // ordered comparison operators "<", "<=", ">", ">=".
 func Cmp[T Ordered](id string, a, b T, orig, mutant string) bool {
-	if Active(id) {
+	if trace != nil {
+		return cmpTraced(id, a, b, orig, mutant)
+	}
+	if active == id {
 		orig = mutant
 	}
-	switch orig {
+	return compare(orig, a, b)
+}
+
+func cmpTraced[T Ordered](id string, a, b T, orig, mutant string) bool {
+	if active == id {
+		trace.record(id)
+		return compare(mutant, a, b)
+	}
+	v := compare(orig, a, b)
+	if f := trace.weak(id); f != nil && v != compare(mutant, a, b) {
+		trace.infect(id, f)
+	}
+	return v
+}
+
+func compare[T Ordered](op string, a, b T) bool {
+	switch op {
 	case "<":
 		return a < b
 	case "<=":
@@ -145,16 +256,35 @@ func Cmp[T Ordered](id string, a, b T, orig, mutant string) bool {
 	case ">=":
 		return a >= b
 	}
-	panic("mut: unsupported comparison operator " + orig)
+	panic("mut: unsupported comparison operator " + op)
 }
 
 // Bit evaluates `a orig b`, or `a mutant b` when id is active, for the
 // bitwise operators "&", "|", "^", "&^".
 func Bit[T Integer](id string, a, b T, orig, mutant string) T {
-	if Active(id) {
+	if trace != nil {
+		return bitTraced(id, a, b, orig, mutant)
+	}
+	if active == id {
 		orig = mutant
 	}
-	switch orig {
+	return bit(orig, a, b)
+}
+
+func bitTraced[T Integer](id string, a, b T, orig, mutant string) T {
+	if active == id {
+		trace.record(id)
+		return bit(mutant, a, b)
+	}
+	v := bit(orig, a, b)
+	if f := trace.weak(id); f != nil && v != bit(mutant, a, b) {
+		trace.infect(id, f)
+	}
+	return v
+}
+
+func bit[T Integer](op string, a, b T) T {
+	switch op {
 	case "&":
 		return a & b
 	case "|":
@@ -164,26 +294,51 @@ func Bit[T Integer](id string, a, b T, orig, mutant string) T {
 	case "&^":
 		return a &^ b
 	}
-	panic("mut: unsupported bitwise operator " + orig)
+	panic("mut: unsupported bitwise operator " + op)
 }
 
 // Shift evaluates `a orig n`, or `a mutant n` when id is active, for "<<"
 // and ">>". The count has its own type parameter, as in Go.
 func Shift[T, S Integer](id string, a T, n S, orig, mutant string) T {
-	if Active(id) {
+	if trace != nil {
+		return shiftTraced(id, a, n, orig, mutant)
+	}
+	if active == id {
 		orig = mutant
 	}
-	switch orig {
+	return shift(orig, a, n)
+}
+
+func shiftTraced[T, S Integer](id string, a T, n S, orig, mutant string) T {
+	if active == id {
+		trace.record(id)
+		return shift(mutant, a, n)
+	}
+	v := shift(orig, a, n)
+	if f := trace.weak(id); f != nil && v != shift(mutant, a, n) {
+		trace.infect(id, f)
+	}
+	return v
+}
+
+func shift[T, S Integer](op string, a T, n S) T {
+	switch op {
 	case "<<":
 		return a << n
 	case ">>":
 		return a >> n
 	}
-	panic("mut: unsupported shift operator " + orig)
+	panic("mut: unsupported shift operator " + op)
 }
 
 // Neg returns -x, or x when id is active.
 func Neg[T Number](id string, x T) T {
+	if trace != nil && active != id {
+		if f := trace.weak(id); f != nil && differs(-x, x) {
+			trace.infect(id, f)
+		}
+		return -x
+	}
 	if Active(id) {
 		return x
 	}
@@ -193,6 +348,12 @@ func Neg[T Number](id string, x T) T {
 // Cond returns c, or forced when id is active. c is still evaluated for
 // its side effects.
 func Cond(id string, c, forced bool) bool {
+	if trace != nil && active != id {
+		if f := trace.weak(id); f != nil && c != forced {
+			trace.infect(id, f)
+		}
+		return c
+	}
 	if Active(id) {
 		return forced
 	}

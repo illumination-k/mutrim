@@ -1161,8 +1161,31 @@ func TestTest(t *testing.T) {
 	if !strings.Contains(stderr.String(), "(previous)") {
 		t.Errorf("second run copied nothing forward:\n%s", stderr.String())
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+	if uerr := json.Unmarshal(stdout.Bytes(), &out); uerr != nil {
 		t.Errorf("a failed threshold must still print the totals:\n%s", stdout.String())
+	}
+	if out.Regressions == nil || len(out.Regressions.Mutants) != 0 || out.Regressions.Compared == 0 {
+		t.Errorf("regressions against the first run = %+v, want compared and none lost", out.Regressions)
+	}
+
+	// Weakening the test loses the boundary kill while IsPositive is
+	// unchanged: -fail-on-regression fails the run after writing it.
+	weaker := "package a\n\nimport \"testing\"\n\nfunc TestIsPositive(t *testing.T) {\n\tif !IsPositive(1) {\n\t\tt.Fatal()\n\t}\n}\n"
+	if werr := os.WriteFile(filepath.Join(dir, "a", "a_test.go"), []byte(weaker), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	err = run(t.Context(), []string{"test", "-fail-on-regression", "./..."}, &stdout, &stderr)
+	if !errors.As(err, new(thresholdError)) || !strings.Contains(err.Error(), "survive with their function unchanged") {
+		t.Fatalf("weakened run: got %v, want a regression error\n%s", err, stderr.String())
+	}
+	out = testOutput{}
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if reg := out.Regressions; reg == nil || len(reg.Mutants) == 0 || reg.Mutants[0].Was != runner.Killed || len(reg.Mutants[0].Missing) != 0 {
+		t.Errorf("regressions = %+v, want the lost boundary kill, its killer still present", reg)
 	}
 }
 
@@ -1246,5 +1269,37 @@ func TestGenExtraThenExportSurvivors(t *testing.T) {
 	if !strings.Contains(s.Diff, `strings.Split(s, " ")`) || !strings.HasPrefix(s.FuncSource, "// Words counts") ||
 		len(s.Tests) != 1 || s.Tests[0].Name != "TestWords" || !strings.HasPrefix(s.Tests[0].Source, "func TestWords(") {
 		t.Errorf("survivor = %+v", s)
+	}
+}
+
+// A first-kill run's partial rows still enter the cover, and minimize
+// counts them and warns that essential tests assume full rows; run
+// rejects an unknown -matrix.
+func TestMinimizeCountsPartialKills(t *testing.T) {
+	dir := t.TempDir()
+	reportPath := filepath.Join(dir, "report.json")
+	if err := writeJSON(reportPath, nil, runner.Report{
+		Pkg:   "example.com/a",
+		Tests: []runner.Test{{Name: "TestA", DurationMS: 1, Sites: []string{"1", "2"}}, {Name: "TestB", DurationMS: 1, Sites: []string{"1"}}},
+		Results: []runner.Result{
+			{MutantID: "1", Status: runner.Killed, KilledBy: []string{"TestB"}, Partial: true},
+			{MutantID: "2", Status: runner.Killed, KilledBy: []string{"TestA"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := run(t.Context(), []string{"minimize", reportPath}, &stdout, &stderr); err != nil {
+		t.Fatalf("minimize: %v\n%s", err, stderr.String())
+	}
+	var result minimizeOutput
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Totals.Partial != 1 || result.Totals.Killed != 2 || !strings.Contains(stderr.String(), "-matrix=full") {
+		t.Errorf("totals = %+v, stderr %q; want one partial kill of two and a warning", result.Totals, stderr.String())
+	}
+	if err := run(t.Context(), []string{"run", "-test-bin", "x", "-mutants", "y", "-matrix", "some"}, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), `-matrix "some"`) {
+		t.Errorf("run -matrix some = %v, want a usage error", err)
 	}
 }

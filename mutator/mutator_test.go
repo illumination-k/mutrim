@@ -474,3 +474,50 @@ func applyDiff(t *testing.T, src, diff string) string {
 	}
 	return strings.Join(append(append(file[:at:at], repl...), file[at+oldLen:]...), "\n")
 }
+
+// FuncHash changes with the function's body and nothing else: a comment
+// inside the function, its doc comment and a line shift keep it, an edit
+// of another statement changes it for the function's mutants only.
+func TestFuncHash(t *testing.T) {
+	file, err := filepath.Abs("testdata/control/control.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Clean(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hashes := func(src string) map[string]string {
+		t.Helper()
+		cfg := &packages.Config{Mode: mutator.LoadMode, Overlay: map[string][]byte{file: []byte(src)}}
+		pkgs, err := packages.Load(cfg, "./testdata/control")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, m := range mutator.Generate(pkgs[0], mutator.Options{}) {
+			if m.FuncHash == "" {
+				t.Errorf("%s %s: no func_hash", m.Func, m.Description)
+			}
+			if h, ok := out[m.Func]; ok && h != m.FuncHash {
+				t.Errorf("%s: two func_hash values in one function", m.Func)
+			}
+			out[m.Func] = m.FuncHash
+		}
+		return out
+	}
+	before := hashes(string(src))
+	if before["Sum"] == before["Closure"] {
+		t.Fatal("two functions share a func_hash")
+	}
+	cosmetic := strings.Replace(string(src), "func Sum(xs []int) int {\n\ttotal := 0\n", "\n// Sum adds.\nfunc Sum(xs []int) int {\n\ttotal := 0 // start\n", 1)
+	if got := hashes(cosmetic); !maps.Equal(got, before) {
+		t.Errorf("comments and a line shift changed func_hash: %v -> %v", before, got)
+	}
+	edited := hashes(strings.Replace(string(src), "\tfor {\n\t\tbreak\n\t}\n", "", 1))
+	for fn, h := range before {
+		if changed := edited[fn] != h; changed != (fn == "Sum") {
+			t.Errorf("%s: func_hash changed = %v after editing Sum", fn, changed)
+		}
+	}
+}

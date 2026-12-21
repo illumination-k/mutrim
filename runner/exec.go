@@ -5,6 +5,7 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -65,7 +66,7 @@ func (o Options) traceTests(ctx context.Context, rows []row, failing map[string]
 func (o Options) traceTest(ctx context.Context, rw row, runs int, trace func(run int) string) (Test, error) {
 	t := o.test(rw)
 	name := t.Name
-	sites := map[string]bool{}
+	sites, weak, infected := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var failures int
 	var failed *execResult
 	for run := range runs {
@@ -80,11 +81,13 @@ func (o Options) traceTest(ctx context.Context, rw row, runs int, trace func(run
 			failures++
 			failed = res
 		}
-		reached, err := readTrace(trace(run))
+		tr, err := readTrace(trace(run))
 		if err != nil {
 			return Test{}, err
 		}
-		maps.Copy(sites, reached)
+		maps.Copy(sites, tr.reached)
+		maps.Copy(weak, tr.weak)
+		maps.Copy(infected, tr.infected)
 		t.DurationMS = max(t.DurationMS, res.DurationMS)
 	}
 	if failures == runs {
@@ -97,10 +100,15 @@ func (o Options) traceTest(ctx context.Context, rw row, runs int, trace func(run
 	// A traced ID that is no mutant's is a block's (mut.Reach).
 	t.Sites, t.Blocks = []string{}, []string{}
 	for _, id := range slices.Sorted(maps.Keys(sites)) {
-		if o.sites[id] {
-			t.Sites = append(t.Sites, id)
-		} else {
+		if !o.sites[id] {
 			t.Blocks = append(t.Blocks, id)
+			continue
+		}
+		t.Sites = append(t.Sites, id)
+		// A site whose mutant no run made compute another value: the
+		// row cannot kill it (weak mutation; see mut).
+		if weak[id] && !infected[id] {
+			t.Uninfected = append(t.Uninfected, id)
 		}
 	}
 	return t, nil
@@ -124,21 +132,37 @@ func (o Options) failingTest(rw row) Test {
 	return t
 }
 
-// readTrace reads the sites a GOMUTANT_TRACE file lists and removes the
-// file; a missing file means no site was reached.
-func readTrace(path string) (map[string]bool, error) {
+// traced is what a GOMUTANT_TRACE file lists: the sites and blocks the
+// process reached, the sites among them whose helper compared its mutant
+// with the original (weak), and the ones whose mutant computed another
+// value at least once (infected).
+type traced struct {
+	reached, weak, infected map[string]bool
+}
+
+// readTrace reads a GOMUTANT_TRACE file (see mut for its lines) and
+// removes it; a missing file means nothing was reached.
+func readTrace(path string) (traced, error) {
+	tr := traced{reached: map[string]bool{}, weak: map[string]bool{}, infected: map[string]bool{}}
 	data, err := os.ReadFile(path) //nolint:gosec // our own temp file
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return tr, err
 	}
-	sites := map[string]bool{}
-	for id := range strings.FieldsSeq(string(data)) {
-		sites[id] = true
+	for line := range strings.FieldsSeq(string(data)) {
+		switch {
+		case strings.HasPrefix(line, "!"):
+			tr.infected[line[1:]] = true
+		case strings.HasPrefix(line, "?"):
+			tr.weak[line[1:]] = true
+			tr.reached[line[1:]] = true
+		default:
+			tr.reached[line] = true
+		}
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return tr, err
 	}
-	return sites, nil
+	return tr, nil
 }
 
 // runMutant runs the rows reaching mutant id against it and merges the
@@ -163,29 +187,75 @@ func readTrace(path string) (map[string]bool, error) {
 // blocks their rows reach without it is SUSPECT_EQUIVALENT: it changed
 // neither an outcome nor the path taken. The trace is the union over a process's
 // rows, compared with the union of their own.
-func (o Options) runMutant(ctx context.Context, id string, rows []row, timeout time.Duration, ref baseline) (Result, error) {
+//
+// With Options.FirstKill the groups run in killOrder and the run stops at
+// the first one that kills: a result killed before every row ran is
+// Partial.
+func (o Options) runMutant(ctx context.Context, id string, rows []row, timeout time.Duration, ref baseline, killers []string) (Result, error) {
 	r := Result{MutantID: id, Status: Lived, TimeoutMS: timeout.Milliseconds()}
 	differed := false
 	byBin := make([][]string, len(o.bins))
 	for _, rw := range rows {
 		byBin[rw.bin] = append(byBin[rw.bin], rw.name)
 	}
+	var groups []group
 	for bin, names := range byBin {
-		for _, group := range groupByParent(names) {
-			status, changed, err := o.runGroup(ctx, &r, bin, group, timeout, ref)
-			if err != nil {
-				return Result{}, err
-			}
-			differed = differed || changed
-			if rank[status] > rank[r.Status] {
-				r.Status = status
-			}
+		for _, g := range groupByParent(names) {
+			groups = append(groups, group{bin: bin, rows: g})
+		}
+	}
+	if o.FirstKill {
+		o.killOrder(groups, killers, ref)
+	}
+	for _, g := range groups {
+		status, changed, err := o.runGroup(ctx, &r, g.bin, g.rows, timeout, ref)
+		if err != nil {
+			return Result{}, err
+		}
+		differed = differed || changed
+		if rank[status] > rank[r.Status] {
+			r.Status = status
+		}
+		if o.FirstKill && (status == Killed || status == Timeout) {
+			break
 		}
 	}
 	if r.Status == Lived && !differed {
 		r.Status = SuspectEquivalent
 	}
+	r.Partial = o.FirstKill && (r.Status == Killed || r.Status == Timeout) && r.TestsRun < len(rows)
 	return r, nil
+}
+
+// group is the rows of one binary and parent, which run in one process.
+type group struct {
+	bin  int
+	rows []string
+}
+
+// killOrder sorts groups for Options.FirstKill: those holding a row that
+// killed the mutant before (killers, by their name in the report) first,
+// then the fastest, by the traced durations of their rows.
+func (o Options) killOrder(groups []group, killers []string, ref baseline) {
+	key := func(g group) (killed bool, ms int64) {
+		for _, name := range g.rows {
+			q := o.qualify(row{g.bin, name})
+			killed = killed || slices.Contains(killers, q)
+			ms += ref.durations[q]
+		}
+		return killed, ms
+	}
+	slices.SortStableFunc(groups, func(a, b group) int {
+		ka, ma := key(a)
+		kb, mb := key(b)
+		if ka != kb {
+			if ka {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(ma, mb)
+	})
 }
 
 // baseline is what the trace runs observed without a mutant, which a
@@ -198,6 +268,8 @@ type baseline struct {
 	sites map[string][]string
 	// traceDir receives the traces of the mutants' runs.
 	traceDir string
+	// durations holds each row's traced duration, by its name in the report.
+	durations map[string]int64
 }
 
 // reached is the union of the sites the rows reach.
@@ -217,14 +289,21 @@ func (b baseline) reached(rows []string) map[string]bool {
 func (o Options) runGroup(ctx context.Context, r *Result, bin int, group []string, timeout time.Duration, ref baseline) (status Status, changed bool, err error) {
 	b := o.bins[bin]
 	trace := filepath.Join(ref.traceDir, r.MutantID+".trace")
-	res, err := o.exec(ctx, b, r.MutantID, trace, testPattern(group), "", timeout)
+	run := o
+	if o.FirstKill {
+		// A group's run stops at its first failure too; the kill reruns
+		// of confirmKills do not, since every killer must reproduce.
+		run.Args = append([]string{"-test.failfast"}, o.Args...)
+	}
+	res, err := run.exec(ctx, b, r.MutantID, trace, testPattern(group), "", timeout)
 	if err != nil {
 		return "", false, err
 	}
-	reached, err := readTrace(trace)
+	tr, err := readTrace(trace)
 	if err != nil {
 		return "", false, err
 	}
+	reached := tr.reached
 	qualified := make([]string, len(group))
 	for i, name := range group {
 		qualified[i] = o.qualify(row{bin, name})

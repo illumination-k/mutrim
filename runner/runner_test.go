@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -290,10 +291,14 @@ func TestRunShardsPreviousAndTests(t *testing.T) {
 		}
 	}
 	// The survivor is observed with the tests of the second run.
+	funcHash := map[string]string{}
+	for _, m := range mutants {
+		funcHash[m.ID] = m.FuncHash
+	}
 	prev := &runner.Report{Results: []runner.Result{
-		{MutantID: timedOut, Status: runner.Lived, DurationMS: 42},
-		{MutantID: notViable, Status: runner.Killed},
-		{MutantID: reached, Status: runner.NoCoverage},
+		{MutantID: timedOut, Status: runner.Lived, DurationMS: 42, FuncHash: funcHash[timedOut]},
+		{MutantID: notViable, Status: runner.Killed, FuncHash: funcHash[notViable]},
+		{MutantID: reached, Status: runner.NoCoverage, FuncHash: funcHash[reached]},
 	}}
 	for _, tt := range first.Tests {
 		if tt.Name == "TestStatements" {
@@ -497,6 +502,8 @@ func TestRunSubtests(t *testing.T) {
 		TestBin: bin, Mutants: mutants, Dir: fixtureDir, Timeout: 3 * time.Second, Log: &logs,
 		Subtests: true,
 		Tests:    []string{"TestComparisons", "TestLessRedundant", "TestLoops"},
+		// Every reaching row runs, so the rows of one parent share a process.
+		NoWeak: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1164,7 +1171,16 @@ func TestRunEquivalent(t *testing.T) {
 		t.Fatalf("Scale's %q mutant is not marked equivalent: %+v", scale.Description, scale)
 	}
 
-	rep, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second})
+	// TestMax never infects Max's boundary mutant (no a == b input), so by
+	// default it is LIVED without a run; NoWeak runs it to see the trace.
+	weak, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := result(t, weak, maxBoundary.ID); res.Status != runner.Lived || !res.NotInfected || res.TestsRun != 0 {
+		t.Errorf("Max's boundary mutant = %+v, want LIVED, not infected, not executed", res)
+	}
+	rep, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second, NoWeak: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1190,7 +1206,7 @@ func TestRunEquivalent(t *testing.T) {
 
 	counted, err := runner.Run(t.Context(), runner.Options{
 		TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second,
-		CountSuspect: true, Previous: rep,
+		CountSuspect: true, Previous: rep, NoWeak: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1259,5 +1275,156 @@ func TestRunSkipFailing(t *testing.T) {
 	}
 	if killed == 0 {
 		t.Error("no mutant killed; want the passing tests' kills")
+	}
+}
+
+// Weak mutation narrows the rows a mutant runs against without changing
+// the kill matrix: a row that never infects a site cannot kill its
+// mutant, so both runs kill the same mutants by the same rows, and only
+// the not infected survivors and the rows run differ.
+func TestRunWeakKeepsKillMatrix(t *testing.T) {
+	bin, mutants := buildFixture(t)
+	run := func(noWeak bool) *runner.Report {
+		t.Helper()
+		// The fixture's top-level tests check every boundary; its subtests
+		// do not, so some rows leave a site uninfected.
+		rep, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: fixtureDir, Timeout: 3 * time.Second, Subtests: true, NoWeak: noWeak})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	weak, full := run(false), run(true)
+	var weakRun, fullRun, uninfected int
+	for _, tt := range weak.Tests {
+		uninfected += len(tt.Uninfected)
+		for _, id := range tt.Uninfected {
+			if !slices.Contains(tt.Sites, id) {
+				t.Errorf("%s: uninfected %s is not among its sites", tt.Name, id)
+			}
+		}
+	}
+	if uninfected == 0 {
+		t.Error("no row of the fixture leaves a site uninfected")
+	}
+	for _, w := range weak.Results {
+		f := result(t, full, w.MutantID)
+		weakRun += w.TestsRun
+		fullRun += f.TestsRun
+		killed := func(s runner.Status) bool { return s == runner.Killed || s == runner.Timeout }
+		if killed(w.Status) != killed(f.Status) || !slices.Equal(slices.Sorted(slices.Values(w.KilledBy)), slices.Sorted(slices.Values(f.KilledBy))) {
+			t.Errorf("%s: weak %s by %v, full %s by %v", w.MutantID, w.Status, w.KilledBy, f.Status, f.KilledBy)
+		}
+		if w.NotInfected && (w.Status != runner.Lived || w.TestsRun != 0 || killed(f.Status)) {
+			t.Errorf("%s: not infected %+v, full %+v", w.MutantID, w, f)
+		}
+	}
+	if weakRun >= fullRun {
+		t.Errorf("weak mutation ran %d rows, full %d: want fewer", weakRun, fullRun)
+	}
+}
+
+// A previous result is copied forward only while the mutant's function is
+// unchanged: an edit elsewhere in the function keeps the mutant's ID but
+// changes its func_hash, and the mutant runs again.
+func TestRunPreviousChecksFuncHash(t *testing.T) {
+	bin, mutants := buildFixture(t)
+	first, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: fixtureDir, Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := slices.Clone(mutants)
+	var target string
+	for i, m := range edited {
+		if m.Func == "Less" && result(t, first, m.ID).Status == runner.Killed {
+			if m.FuncHash == "" || result(t, first, m.ID).FuncHash != m.FuncHash {
+				t.Fatalf("func_hash not carried into the result: %+v", result(t, first, m.ID))
+			}
+			edited[i].FuncHash = "edited"
+			target = m.ID
+			break
+		}
+	}
+	var logs bytes.Buffer
+	second, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: edited, Dir: fixtureDir, Timeout: 3 * time.Second, Previous: first, Log: &logs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(logs.String()) {
+		// An executed result logs its duration; a copied one "(previous)".
+		if strings.Contains(line, "ms, timeout ") && !strings.HasPrefix(line, "baseline") && !strings.HasPrefix(line, target) {
+			t.Errorf("log line %q: only %s (its function edited) must run again", line, target)
+		}
+	}
+	if res := result(t, second, target); res.Status != runner.Killed || res.FuncHash != "edited" || res.DurationMS == 0 {
+		t.Errorf("edited function's mutant = %+v, want executed again", res)
+	}
+}
+
+// FirstKill stops a mutant's run at its first kill: the verdicts are the
+// full run's, the killers a subset of them, and a kill before every
+// reaching row ran is partial. A later full run executes the partial
+// results again, a later first-kill run copies them forward, and the
+// previous killers run first.
+func TestRunFirstKill(t *testing.T) {
+	bin, mutants := buildFixture(t)
+	run := func(firstKill bool, prev *runner.Report, logs io.Writer) *runner.Report {
+		t.Helper()
+		rep, err := runner.Run(t.Context(), runner.Options{
+			TestBin: bin, Mutants: mutants, Dir: fixtureDir, Timeout: 3 * time.Second,
+			Subtests: true, FirstKill: firstKill, Previous: prev, Log: logs,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	full := run(false, nil, nil)
+	first := run(true, nil, nil)
+	killed := func(s runner.Status) bool { return s == runner.Killed || s == runner.Timeout }
+	var fullRun, firstRun, partial int
+	for _, f := range full.Results {
+		r := result(t, first, f.MutantID)
+		fullRun += f.TestsRun
+		firstRun += r.TestsRun
+		if killed(f.Status) != killed(r.Status) {
+			t.Errorf("%s: full %s, first-kill %s", f.MutantID, f.Status, r.Status)
+		}
+		for _, k := range r.KilledBy {
+			if !slices.Contains(f.KilledBy, k) {
+				t.Errorf("%s: first-kill killer %s is none of the full run's %v", f.MutantID, k, f.KilledBy)
+			}
+		}
+		if f.Partial {
+			t.Errorf("%s: partial in a full run", f.MutantID)
+		}
+		if r.Partial {
+			partial++
+			if !killed(r.Status) || r.TestsRun >= f.TestsRun {
+				t.Errorf("%s: partial %+v against full %+v", r.MutantID, r, f)
+			}
+		}
+	}
+	if partial == 0 || firstRun >= fullRun {
+		t.Errorf("first-kill ran %d rows (%d partial results), full %d: want fewer", firstRun, partial, fullRun)
+	}
+
+	var logs bytes.Buffer
+	again := run(true, first, &logs)
+	for line := range strings.Lines(logs.String()) {
+		if strings.Contains(line, "ms, timeout ") && !strings.HasPrefix(line, "baseline") {
+			t.Errorf("a first-kill run over a first-kill report executed %q again", line)
+		}
+	}
+	for _, r := range first.Results {
+		if r.Partial && !result(t, again, r.MutantID).Partial {
+			t.Errorf("%s: partial result not copied forward", r.MutantID)
+		}
+	}
+	rebuilt := run(false, first, nil)
+	for _, r := range first.Results {
+		if got := result(t, rebuilt, r.MutantID); r.Partial && (got.Partial || !slices.Equal(got.KilledBy, result(t, full, r.MutantID).KilledBy)) {
+			t.Errorf("%s: full run over a partial result = %+v, want the full row %v", r.MutantID, got, result(t, full, r.MutantID).KilledBy)
+		}
 	}
 }

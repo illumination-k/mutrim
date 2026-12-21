@@ -38,6 +38,9 @@ type testOutput struct {
 	Packages []testPackage `json:"packages"`
 	// Totals scores the mutants of every package together.
 	Totals runner.Totals `json:"totals"`
+	// Regressions joins the packages' comparisons with their previous
+	// report; nil when no package had one.
+	Regressions *runner.Regressions `json:"regressions,omitempty"`
 }
 
 // testPackage is one package of a `mutrim test` run.
@@ -69,9 +72,12 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	operators := fs.String("operators", "", operatorsUsage)
 	inDiff := fs.String("in-diff", "", "git ref; only the mutants `git diff --merge-base <ref>` adds lines to, and those their tests reach, run")
 	threshold := fs.Float64("threshold", 0, "fail after writing the outputs when the combined score is below this (0..1); 0 is off")
+	failOnRegression := fs.Bool("fail-on-regression", false, "fail after writing the outputs when a mutant the -previous run killed survives with its function unchanged (see run -fail-on-regression)")
 	thresholdCovered := fs.Float64("threshold-covered", 0, "fail after writing the outputs when the combined covered_score is below this (0..1); 0 is off")
 	parallel := fs.Int("p", runtime.GOMAXPROCS(0), "packages built and run at once")
 	jobs := fs.Int("jobs", 0, "test processes per package run at once (default: GOMAXPROCS / -p)")
+	matrix := fs.String("matrix", "full", matrixUsage)
+	weak := fs.Bool("weak", true, "skip the tests that reach a mutant's site without infecting it (see run -weak)")
 	skipFailing := fs.Bool("skip-failing", false, "run the mutants without the tests that fail on their own instead of stopping (see run -skip-failing)")
 	doMinimize := fs.Bool("minimize", false, "also write <out>/minimize.json over every package")
 	extraPath := fs.String("extra", "", extraUsage)
@@ -91,6 +97,10 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	ops, err := mutator.Operators(*operators)
 	if err != nil {
 		return err
+	}
+	firstKill, err := parseMatrix(*matrix)
+	if err != nil {
+		return fmt.Errorf("test: %w", err)
 	}
 	// The runner starts the test binaries from their package directories.
 	if *out, err = filepath.Abs(*out); err != nil {
@@ -144,7 +154,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		g.Go(func() error {
 			opts := runner.Options{
 				Mutants: u.mutants, Dir: u.pkg.Dir, TestSrcs: u.testSrcs, InDiff: diff, DiffExpand: true,
-				TimeoutConst: 2 * time.Second, SkipFailing: *skipFailing, Jobs: *jobs, Log: log,
+				TimeoutConst: 2 * time.Second, SkipFailing: *skipFailing, NoWeak: !*weak, FirstKill: firstKill, Jobs: *jobs, Log: log,
 			}
 			var err error
 			if opts.TestBin, err = buildUnit(gctx, u); err != nil {
@@ -167,17 +177,14 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 	merged := runner.Merge(reports...)
-	result := testOutput{Packages: make([]testPackage, len(units)), Totals: merged.Totals}
+	result := testOutput{Packages: make([]testPackage, len(units)), Totals: merged.Totals, Regressions: merged.Regressions}
 	for i, u := range units {
 		result.Packages[i] = testPackage{Pkg: u.pkg.PkgPath, Report: filepath.Join(u.dir, "report.json"), Totals: reports[i].Totals}
 	}
 	if err := writeJSON("", stdout, result); err != nil {
 		return err
 	}
-	if err := th.Check(merged); err != nil {
-		return thresholdError{err}
-	}
-	return nil
+	return gate(th, *failOnRegression, merged, stderr)
 }
 
 // genUnit generates the mutants of pkg and writes its schemata sources, the
