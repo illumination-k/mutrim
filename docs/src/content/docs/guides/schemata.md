@@ -32,7 +32,10 @@ SHA-256 of its function's source, and a result is copied forward only while its 
 unchanged: a KILLED / TIMEOUT while every test in `killed_by` still exists, reaches the mutant
 and has the same hash; any other result while the tests reaching the mutant and their hashes
 are the same, so a new or rewritten test gets its chance at a survivor. `mutation_test`
-passes its `srcs`.
+passes its `srcs`. The mutant's own function is checked too: `mutants.json` records each
+mutant's `func_hash` (the function as `go/printer` prints it, without comments), which the
+result carries, and a result whose function has changed since is executed again. An edit
+elsewhere in a function keeps its mutants' IDs but no longer their results.
 
 `run` first runs every top-level test on its own with `GOMUTANT_TRACE` set, which makes the
 `mut` runtime record the mutant sites the test reaches. Each mutant then runs only against

@@ -140,7 +140,8 @@ defs.bzl, MODULE.bazel
    なので、変更されていない関数は結果を保つ。テストもチェックする (issue #30、PIT / StrykerJS の
    インクリメンタル方式): `tests[].hash` はテスト関数のソース (`-test-srcs`) の SHA-256 であり、
    kill を引き継ぐのは各 killer がまだ存在し、mutant に到達し、ハッシュを保っている間だけである。
-   それ以外の結果は、到達するテストとそのハッシュが変わっていない間だけ引き継ぐ。
+   それ以外の結果は、到達するテストとそのハッシュが変わっていない間だけ引き継ぐ。どちらも
+   mutant 自身の関数が変わっていない間だけである (`mutants.json` と結果の `func_hash`)。
 
 完了: `runner/testdata/schemata.golden` は `gen -schemata` + `go test -c -overlay` + `run`
 で生成した schemata フィクスチャのレポートであり、テストされた関数に埋め込まれた mutant はそこで

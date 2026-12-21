@@ -121,6 +121,10 @@ type Result struct {
 	// Class is the mutant's class (mutator.Mutant.Class), which
 	// Totals.Classes groups the score by.
 	Class string `json:"class,omitempty"`
+	// FuncHash is the hash of the mutant's function the result was
+	// observed with (mutator.Mutant.FuncHash). Options.Previous copies the
+	// result forward only while it is unchanged.
+	FuncHash string `json:"func_hash,omitempty"`
 	// TestsRun counts the rows (see Test) that ran: those reaching the
 	// mutant's site, fewer when a panic stopped the run early.
 	TestsRun int `json:"tests_run"`

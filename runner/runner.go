@@ -147,7 +147,8 @@ type Options struct {
 	NoWeak bool
 	// Previous, if set, supplies results copied forward for mutants whose
 	// ID it already contains, as long as the tests they were observed with
-	// are unchanged (see Test.Hash); the rest are executed.
+	// (see Test.Hash) and the mutant's function (Result.FuncHash) are
+	// unchanged; the rest are executed.
 	Previous *Report
 	// Jobs is the number of test processes run at once, while tracing and
 	// while running the mutants; zero means GOMAXPROCS. The derived
@@ -307,7 +308,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		case len(infecters[m.ID]) == 0:
 			*r = Result{MutantID: m.ID, Status: Lived, NotInfected: true}
 			logger.Printf("%s %s %s:%d %s %q (no test infects it)", m.ID, r.Status, m.File, m.Line, m.Func, m.Description)
-		case cached && o.reusable(m.ID, prev, o.qualifyAll(infecters[m.ID]), now, before):
+		case cached && prev.FuncHash == m.FuncHash && o.reusable(m.ID, prev, o.qualifyAll(infecters[m.ID]), now, before):
 			*r = prev
 			logger.Printf("%s %s (previous)", m.ID, r.Status)
 		default:
@@ -328,7 +329,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 	for i, r := range results {
 		if r != nil {
-			r.Class = o.Mutants[i].Class
+			r.Class, r.FuncHash = o.Mutants[i].Class, o.Mutants[i].FuncHash
 			r.Changed = changed[r.MutantID]
 			report.Results = append(report.Results, *r)
 		}

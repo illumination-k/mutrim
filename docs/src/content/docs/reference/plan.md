@@ -145,7 +145,8 @@ Goal: one build per package; the test binary re-executed per mutant.
    (issue #30, PIT / StrykerJS incremental): `tests[].hash` is the SHA-256 of the test
    function's source (`-test-srcs`), and a kill is copied only while every killer still
    exists, reaches the mutant and keeps its hash; any other result only while the reaching
-   tests and their hashes are unchanged.
+   tests and their hashes are unchanged. Either only while the mutant's function is
+   unchanged too: `func_hash` in `mutants.json` and in the result.
 
 Done: `runner/testdata/schemata.golden` is the report of the schemata fixture, produced by
 `gen -schemata` + `go test -c -overlay` + `run`, and every embedded mutant of a tested

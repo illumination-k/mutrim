@@ -290,10 +290,14 @@ func TestRunShardsPreviousAndTests(t *testing.T) {
 		}
 	}
 	// The survivor is observed with the tests of the second run.
+	funcHash := map[string]string{}
+	for _, m := range mutants {
+		funcHash[m.ID] = m.FuncHash
+	}
 	prev := &runner.Report{Results: []runner.Result{
-		{MutantID: timedOut, Status: runner.Lived, DurationMS: 42},
-		{MutantID: notViable, Status: runner.Killed},
-		{MutantID: reached, Status: runner.NoCoverage},
+		{MutantID: timedOut, Status: runner.Lived, DurationMS: 42, FuncHash: funcHash[timedOut]},
+		{MutantID: notViable, Status: runner.Killed, FuncHash: funcHash[notViable]},
+		{MutantID: reached, Status: runner.NoCoverage, FuncHash: funcHash[reached]},
 	}}
 	for _, tt := range first.Tests {
 		if tt.Name == "TestStatements" {
@@ -1316,5 +1320,42 @@ func TestRunWeakKeepsKillMatrix(t *testing.T) {
 	}
 	if weakRun >= fullRun {
 		t.Errorf("weak mutation ran %d rows, full %d: want fewer", weakRun, fullRun)
+	}
+}
+
+// A previous result is copied forward only while the mutant's function is
+// unchanged: an edit elsewhere in the function keeps the mutant's ID but
+// changes its func_hash, and the mutant runs again.
+func TestRunPreviousChecksFuncHash(t *testing.T) {
+	bin, mutants := buildFixture(t)
+	first, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: fixtureDir, Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := slices.Clone(mutants)
+	var target string
+	for i, m := range edited {
+		if m.Func == "Less" && result(t, first, m.ID).Status == runner.Killed {
+			if m.FuncHash == "" || result(t, first, m.ID).FuncHash != m.FuncHash {
+				t.Fatalf("func_hash not carried into the result: %+v", result(t, first, m.ID))
+			}
+			edited[i].FuncHash = "edited"
+			target = m.ID
+			break
+		}
+	}
+	var logs bytes.Buffer
+	second, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: edited, Dir: fixtureDir, Timeout: 3 * time.Second, Previous: first, Log: &logs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(logs.String()) {
+		// An executed result logs its duration; a copied one "(previous)".
+		if strings.Contains(line, "ms, timeout ") && !strings.HasPrefix(line, "baseline") && !strings.HasPrefix(line, target) {
+			t.Errorf("log line %q: only %s (its function edited) must run again", line, target)
+		}
+	}
+	if res := result(t, second, target); res.Status != runner.Killed || res.FuncHash != "edited" || res.DurationMS == 0 {
+		t.Errorf("edited function's mutant = %+v, want executed again", res)
 	}
 }

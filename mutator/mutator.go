@@ -6,11 +6,13 @@
 package mutator
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"go/ast"
+	"go/printer"
 	"go/token"
 	"go/types"
 	"path/filepath"
@@ -53,6 +55,12 @@ type Mutant struct {
 	// Class groups the mutant for the per-class score of report.json:
 	// ClassErrPath, ClassConcurrency or ClassDefault.
 	Class string `json:"class"`
+	// FuncHash is the SHA-256 of the enclosing function as go/printer
+	// prints it without comments: a change anywhere in the function body
+	// changes it, a comment or a move of the function does not. The ID
+	// stays stable across such a change; run -previous re-executes the
+	// mutant instead of copying its result forward.
+	FuncHash string `json:"func_hash,omitempty"`
 	// Diff is the unified diff of the rewrite (Options.Diff), so a
 	// reviewer or a test-writing LLM need not re-apply the mutant. It is
 	// omitted for an ignored or not viable mutant.
@@ -151,15 +159,45 @@ type builder struct {
 	opts Options
 	dis  map[*ast.File]disables
 	d    *differ
+	// funcs caches FuncHash per function, computed before a site's
+	// rewrite is applied.
+	funcs map[*ast.FuncDecl]string
 }
 
 func newBuilder(pkg *packages.Package, opts Options, dis map[*ast.File]disables) *builder {
 	return &builder{
-		pkg:  pkg,
-		opts: opts,
-		dis:  dis,
-		d:    &differ{fset: pkg.Fset, ctx: opts.Diff, files: map[*ast.File][]string{}, funcs: map[*ast.FuncDecl][]string{}},
+		pkg:   pkg,
+		opts:  opts,
+		dis:   dis,
+		d:     &differ{fset: pkg.Fset, ctx: opts.Diff, files: map[*ast.File][]string{}, funcs: map[*ast.FuncDecl][]string{}},
+		funcs: map[*ast.FuncDecl]string{},
 	}
+}
+
+// funcHash is FuncHash of fn, cached.
+func (b *builder) funcHash(fn *ast.FuncDecl) string {
+	if fn == nil {
+		return ""
+	}
+	if h, ok := b.funcs[fn]; ok {
+		return h
+	}
+	h := FuncHash(b.pkg.Fset, fn)
+	b.funcs[fn] = h
+	return h
+}
+
+// FuncHash is the SHA-256 of fn printed by go/printer without its doc
+// comment; a node other than a file is printed without its comments.
+func FuncHash(fset *token.FileSet, fn *ast.FuncDecl) string {
+	bare := *fn
+	bare.Doc = nil
+	var buf bytes.Buffer
+	if err := printer.Fprint(&buf, fset, &bare); err != nil {
+		return "" // an AST go/types accepted prints; no hash reuses nothing
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return hex.EncodeToString(sum[:])
 }
 
 // mutant builds the mutant of s, and returns the error of its type check
@@ -180,6 +218,7 @@ func (b *builder) mutant(s site) (Mutant, error) {
 		Description: s.Description,
 		Viable:      true,
 		Class:       s.class(),
+		FuncHash:    b.funcHash(s.fn),
 		site:        s,
 	}
 	// A directive states the author's intent at the site, so it is
