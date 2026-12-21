@@ -140,6 +140,19 @@ type Options struct {
 	// same mutants in every shard of a run and in every incremental run
 	// with the same seed. Zero is a seed like any other.
 	Seed int64
+	// Only re-checks these mutants and nothing else, for a loop that writes
+	// a test against a survivor and wants the verdict in seconds: they run
+	// whatever Previous says, every other mutant keeps its result in
+	// Previous (or is Skipped without one), and with Previous only the
+	// rows that are new, rewritten or reached one of them are traced, the
+	// rest keep their previous trace. The report stays a whole report, so
+	// it can be the next run's Previous.
+	Only []string
+	// Accepted are the accept file's entries: a survivor among them is
+	// ACCEPTED, out of every score, and an entry that no longer applies is
+	// listed in Report.StaleAccepts. Accepted mutants still run, so a
+	// test that starts killing one shows.
+	Accepted []Accept
 	// FirstKill stops a mutant's run at its first kill instead of running
 	// every row that can kill it: the rows that killed it in Previous run
 	// first, then the fastest, a process per binary and parent with
@@ -228,7 +241,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 	logger.Printf("baseline %dms, timeout at most %s, %d tests", baseMS, maxTimeout, len(names))
 
-	tests, err := o.traceTests(ctx, names, failing)
+	tests, err := o.traceTests(ctx, names, failing, o.keptTraces(names))
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +276,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	previous, before, now := map[string]Result{}, map[string]Test{}, map[string]Test{}
 	if o.Previous != nil {
 		for _, r := range o.Previous.Results {
-			previous[r.MutantID] = r
+			previous[r.MutantID] = unaccept(r)
 		}
 		for _, t := range o.Previous.Tests {
 			before[t.Name] = t
@@ -300,6 +313,10 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			}
 		}
 		switch prev, cached := previous[m.ID]; {
+		case o.Only != nil && !slices.Contains(o.Only, m.ID) && cached:
+			*r = prev
+		case o.Only != nil && !slices.Contains(o.Only, m.ID):
+			*r = Result{MutantID: m.ID, Status: Skipped}
 		case scope != nil && !scope[m.ID]:
 			*r = Result{MutantID: m.ID, Status: Skipped}
 		case m.Ignored != "":
@@ -308,7 +325,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			*r = Result{MutantID: m.ID, Status: Equivalent}
 		case !m.Viable:
 			*r = Result{MutantID: m.ID, Status: NotViable}
-		case !o.keeps(m.ID):
+		case !o.keeps(m.ID) && !m.Critical:
 			*r = Result{MutantID: m.ID, Status: Skipped}
 		case len(reachers[m.ID]) == 0:
 			*r = Result{MutantID: m.ID, Status: NoCoverage}
@@ -316,7 +333,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		case len(infecters[m.ID]) == 0:
 			*r = Result{MutantID: m.ID, Status: Lived, NotInfected: true}
 			logger.Printf("%s %s %s:%d %s %q (no test infects it)", m.ID, r.Status, m.File, m.Line, m.Func, m.Description)
-		case cached && prev.FuncHash == m.FuncHash && o.reusable(m.ID, prev, o.qualifyAll(infecters[m.ID]), now, before):
+		case cached && o.Only == nil && prev.FuncHash == m.FuncHash && o.reusable(m.ID, prev, o.qualifyAll(infecters[m.ID]), now, before):
 			*r = prev
 			logger.Printf("%s %s (previous)", m.ID, r.Status)
 		default:
@@ -337,11 +354,12 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 	for i, r := range results {
 		if r != nil {
-			r.Class, r.FuncHash = o.Mutants[i].Class, o.Mutants[i].FuncHash
+			r.Class, r.FuncHash, r.Critical = o.Mutants[i].Class, o.Mutants[i].FuncHash, o.Mutants[i].Critical
 			r.Changed = changed[r.MutantID]
 			report.Results = append(report.Results, *r)
 		}
 	}
+	report.accept(o.Accepted, o.Mutants)
 	report.total()
 	if o.Previous != nil {
 		report.Regressions = CompareKills(o.Previous, report)
@@ -529,6 +547,28 @@ func logSummary(logger *log.Logger, report *Report) {
 	if report.Totals.Suspicious > 0 {
 		logger.Printf("%d of %d mutants have an unconfirmed kill; see suspicious_by", report.Totals.Suspicious, report.Totals.Mutants)
 	}
+}
+
+// keptTraces returns, with Options.Only and Previous, the previous traces
+// of the rows that need none: rows Previous traced with the same test
+// hash and that reach none of the mutants Only re-checks. Nil otherwise.
+func (o Options) keptTraces(rows []row) map[string]Test {
+	if o.Only == nil || o.Previous == nil {
+		return nil
+	}
+	before := map[string]Test{}
+	for _, t := range o.Previous.Tests {
+		before[t.Name] = t
+	}
+	kept := map[string]Test{}
+	for _, rw := range rows {
+		now := o.test(rw)
+		t, ok := before[now.Name]
+		if ok && t.Hash == now.Hash && t.Status == "" && !slices.ContainsFunc(t.Sites, func(id string) bool { return slices.Contains(o.Only, id) }) {
+			kept[now.Name] = t
+		}
+	}
+	return kept
 }
 
 // infects reports whether row t can kill the mutant of site id it

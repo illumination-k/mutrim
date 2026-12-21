@@ -143,7 +143,7 @@ Goal: one build per package; the test binary re-executed per mutant.
    forward; new IDs are executed; `NOT_VIABLE` is always recomputed from `mutants.json`. IDs
    are content hashes, so an untouched function keeps its result. The tests are checked too
    (issue #30, PIT / StrykerJS incremental): `tests[].hash` is the SHA-256 of the test
-   function's source (`-test-srcs`), and a kill is copied only while every killer still
+   function's source (`-test-srcs`, with the helpers and testdata it uses), and a kill is copied only while every killer still
    exists, reaches the mutant and keeps its hash; any other result only while the reaching
    tests and their hashes are unchanged. Either only while the mutant's function is
    unchanged too: `func_hash` in `mutants.json` and in the result.

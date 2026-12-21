@@ -138,7 +138,8 @@ defs.bzl, MODULE.bazel
 4. **インクリメンタル再実行。** `-previous report.json`: ID が存在する mutant は結果を引き継ぎ、
    新しい ID は実行し、`NOT_VIABLE` は常に `mutants.json` から再計算する。ID はコンテンツハッシュ
    なので、変更されていない関数は結果を保つ。テストもチェックする (issue #30、PIT / StrykerJS の
-   インクリメンタル方式): `tests[].hash` はテスト関数のソース (`-test-srcs`) の SHA-256 であり、
+   インクリメンタル方式): `tests[].hash` はテスト関数のソース (`-test-srcs`。使うヘルパーと
+   testdata を含む) の SHA-256 であり、
    kill を引き継ぐのは各 killer がまだ存在し、mutant に到達し、ハッシュを保っている間だけである。
    それ以外の結果は、到達するテストとそのハッシュが変わっていない間だけ引き継ぐ。どちらも
    mutant 自身の関数が変わっていない間だけである (`mutants.json` と結果の `func_hash`)。

@@ -1303,3 +1303,31 @@ func TestMinimizeCountsPartialKills(t *testing.T) {
 		t.Errorf("run -matrix some = %v, want a usage error", err)
 	}
 }
+
+// accept adds and removes entries of an accept file, sorted by ID, and
+// wants a reason for an addition.
+func TestAccept(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "accepted.json")
+	var stdout, stderr bytes.Buffer
+	for _, args := range [][]string{
+		{"accept", "-file", file, "-reason", "equivalent", "bb", "aa"},
+		{"accept", "-file", file, "-reason", "intended", "cc"},
+		{"accept", "-file", file, "-reason", "reworded", "aa"},
+		{"accept", "-file", file, "-remove", "bb"},
+	} {
+		if err := run(t.Context(), args, &stdout, &stderr); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	var got []runner.Accept
+	if err := readJSON(file, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []runner.Accept{{ID: "aa", Reason: "reworded"}, {ID: "cc", Reason: "intended"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("accept file = %+v, want %+v", got, want)
+	}
+	if err := run(t.Context(), []string{"accept", "-file", file, "dd"}, &stdout, &stderr); err == nil {
+		t.Error("accept without -reason must fail")
+	}
+}

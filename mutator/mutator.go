@@ -15,6 +15,7 @@ import (
 	"go/printer"
 	"go/token"
 	"go/types"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -55,6 +56,11 @@ type Mutant struct {
 	// Class groups the mutant for the per-class score of report.json:
 	// ClassErrPath, ClassConcurrency or ClassDefault.
 	Class string `json:"class"`
+	// Critical marks code where no mutant may survive (authentication,
+	// billing, ...): Options.Critical or //mutrim:critical. The run fails
+	// when one survives unless an accept file keeps it, and a sample never
+	// leaves it out.
+	Critical bool `json:"critical,omitzero"`
 	// FuncHash is the SHA-256 of the enclosing function as go/printer
 	// prints it without comments: a change anywhere in the function body
 	// changes it, a comment or a move of the function does not. The ID
@@ -123,6 +129,20 @@ type Options struct {
 	Filter Filter
 	// Diff records Mutant.Diff with this much context; DiffNone skips it.
 	Diff DiffContext
+	// Critical marks the mutants in files matching one of these
+	// path.Match globs Mutant.Critical, as //mutrim:critical in a
+	// function's doc comment does for the function.
+	Critical []string
+}
+
+// CheckGlobs validates path.Match globs, naming the flag in the error.
+func CheckGlobs(flag string, globs []string) error {
+	for _, g := range globs {
+		if _, err := path.Match(g, ""); err != nil {
+			return fmt.Errorf("mutator: %s: bad glob %q: %w", flag, g, err)
+		}
+	}
+	return nil
 }
 
 // Generate enumerates the mutants of pkg.
@@ -219,6 +239,7 @@ func (b *builder) mutant(s site) (Mutant, error) {
 		Viable:      true,
 		Class:       s.class(),
 		FuncHash:    b.funcHash(s.fn),
+		Critical:    matchesGlob(opts.Critical, filePaths(pos.Filename)) || critical(s.fn),
 		site:        s,
 	}
 	// A directive states the author's intent at the site, so it is

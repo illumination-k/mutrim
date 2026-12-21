@@ -308,16 +308,29 @@ loading/analysis.
   every looping mutant costs, and dominates a run of fast tests.
 - Mutant IDs are content hashes (function name + AST path + operator), not positions, so the
   runner can do incremental re-runs from the previous `report.json`: a kill is copied forward
-  while its killers keep their `tests[].hash` (SHA-256 of the test function, `run
-  -test-srcs`), any other result while the reaching tests and their hashes are unchanged,
-  and either only while the mutant's `func_hash` (its function printed without comments,
-  `mutator.FuncHash`) is the one the result carries. Weekly full run corrects drift (a
-  helper a test calls is not hashed).
+  while its killers keep their `tests[].hash` (SHA-256 of the test function with the
+  test-file declarations it uses, transitively, and the testdata files its literals name;
+  `run -test-srcs`), any other result while the reaching tests and their hashes are
+  unchanged, and either only while the mutant's `func_hash` (its function printed without
+  comments, `mutator.FuncHash`) is the one the result carries. Weekly full run corrects
+  drift (a change in another package, or production code a test reaches through a
+  function without mutants, is not hashed).
 - `run -matrix=first` (`Options.FirstKill`) stops a mutant at its first kill: the processes
   holding a previous killer first, then the fastest, each with `-test.failfast` (not the
   `-confirm-kills` reruns). A kill before every row ran is `partial`; a full run re-executes
   it (`reusable`), a first-kill run copies it. `minimize` covers partial kills (a subset of
   the killers keeps every redundant verdict sound) and counts them in `totals.partial`.
+- `export-survivors` gives each survivor a `gap` (`not_reached`, `not_infected`,
+  `not_detected`, `suspect_equivalent`) and a `hint`; `run -only <ids>` re-checks a few
+  mutants, copying every other result and the traces of the rows not reaching them from
+  `-previous`. `skills/mutrim-kill-survivors` is the Claude Code skill for that loop.
+- Accept file (`mutrim accept`, `run -accept`, `mutrim.accepted.json` for `mutrim test`):
+  `[{id, reason}]`; an accepted survivor is `ACCEPTED` with its `verdict`, out of every
+  score; accepted mutants still run, and an entry that stops applying is in `stale_accepts`.
+  `Previous` results are un-accepted before reuse, so removing an entry scores it again.
+- Critical code (`gen -critical` globs, `//mutrim:critical` doc comment, `Mutant.Critical`):
+  a critical survivor (suspects included) is in `critical_survivors` and fails
+  `Threshold.Check` whatever the bounds, unless accepted; a sample never drops one.
 - With `-previous`, `report.json` carries `regressions` (`runner.CompareKills`): the mutants
   the previous run killed that now survive on an unchanged `func_hash`, with the killers that
   are gone, so deleting a redundant test can be checked; `-fail-on-regression` makes it a gate.

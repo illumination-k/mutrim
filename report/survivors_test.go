@@ -86,3 +86,41 @@ func TestExportSurvivors(t *testing.T) {
 		t.Errorf("uncovered = %+v", u)
 	}
 }
+
+// Each survivor says which detection step its tests miss, with a hint for
+// the test that would kill it, and which reaching tests never infect it.
+func TestExportSurvivorsGaps(t *testing.T) {
+	ms := []mutator.Mutant{
+		{ID: "unreached", File: "a.go", Line: 3, Func: "F"},
+		{ID: "boundary", File: "a.go", Line: 4, Func: "F", Operator: "relational"},
+		{ID: "unasserted", File: "a.go", Line: 5, Func: "F", Operator: "arithmetic"},
+		{ID: "suspect", File: "a.go", Line: 6, Func: "F", Operator: "return"},
+	}
+	rep := &runner.Report{
+		Tests: []runner.Test{{Name: "TestF", Sites: []string{"boundary", "unasserted", "suspect"}, Uninfected: []string{"boundary"}}},
+		Results: []runner.Result{
+			{MutantID: "unreached", Status: runner.NoCoverage},
+			{MutantID: "boundary", Status: runner.Lived, NotInfected: true},
+			{MutantID: "unasserted", Status: runner.Lived},
+			{MutantID: "suspect", Status: runner.SuspectEquivalent},
+		},
+	}
+	got := report.ExportSurvivors(ms, []*runner.Report{rep}, nil)
+	want := map[string]report.Gap{
+		"unreached": report.GapNotReached, "boundary": report.GapNotInfected,
+		"unasserted": report.GapNotDetected, "suspect": report.GapSuspectEquivalent,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("survivors = %+v", got)
+	}
+	for _, e := range got {
+		if e.Gap != want[e.ID] || e.Hint == "" {
+			t.Errorf("%s: gap %q hint %q, want %q and a hint", e.ID, e.Gap, e.Hint, want[e.ID])
+		}
+		for _, tt := range e.Tests {
+			if tt.Uninfected != (e.ID == "boundary") {
+				t.Errorf("%s: %s uninfected = %v", e.ID, tt.Name, tt.Uninfected)
+			}
+		}
+	}
+}

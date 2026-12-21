@@ -41,6 +41,8 @@ type testOutput struct {
 	// Regressions joins the packages' comparisons with their previous
 	// report; nil when no package had one.
 	Regressions *runner.Regressions `json:"regressions,omitempty"`
+	// StaleAccepts lists the accept file's entries that no longer apply.
+	StaleAccepts []runner.StaleAccept `json:"stale_accepts,omitempty"`
 }
 
 // testPackage is one package of a `mutrim test` run.
@@ -56,6 +58,21 @@ type testUnit struct {
 	dir      string // its output directory
 	mutants  []mutator.Mutant
 	testSrcs []string
+}
+
+// accepts are the entries of the accept file for u's mutants.
+func (u *testUnit) accepts(all []runner.Accept) []runner.Accept {
+	ids := map[string]bool{}
+	for _, m := range u.mutants {
+		ids[m.ID] = true
+	}
+	var out []runner.Accept
+	for _, a := range all {
+		if ids[a.ID] {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // runTest is `mutrim test`, the one-shot driver for go test users: per
@@ -77,10 +94,13 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	parallel := fs.Int("p", runtime.GOMAXPROCS(0), "packages built and run at once")
 	jobs := fs.Int("jobs", 0, "test processes per package run at once (default: GOMAXPROCS / -p)")
 	matrix := fs.String("matrix", "full", matrixUsage)
+	acceptPath := fs.String("accept", "mutrim.accepted.json", "accept file (mutrim accept), read when it exists: its survivors are ACCEPTED, out of every score")
+	only := fs.String("only", "", "comma-separated mutant IDs to re-check, as run -only, in whichever package has them")
 	weak := fs.Bool("weak", true, "skip the tests that reach a mutant's site without infecting it (see run -weak)")
 	skipFailing := fs.Bool("skip-failing", false, "run the mutants without the tests that fail on their own instead of stopping (see run -skip-failing)")
 	doMinimize := fs.Bool("minimize", false, "also write <out>/minimize.json over every package")
 	extraPath := fs.String("extra", "", extraUsage)
+	criticalFlag := fs.String("critical", "", criticalUsage)
 	formats := fs.String("report", "", `comma-separated report formats to write to <out>: "stryker" (mutation-report.json), "html" (mutation-report.html), "github" (annotations.txt)`)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -101,6 +121,18 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	firstKill, err := parseMatrix(*matrix)
 	if err != nil {
 		return fmt.Errorf("test: %w", err)
+	}
+	critical, err := criticalGlobs(*criticalFlag)
+	if err != nil {
+		return err
+	}
+	accepts, err := readAccepts(*acceptPath, true)
+	if err != nil {
+		return err
+	}
+	var onlyIDs []string
+	if *only != "" {
+		onlyIDs = strings.Split(*only, ",")
 	}
 	// The runner starts the test binaries from their package directories.
 	if *out, err = filepath.Abs(*out); err != nil {
@@ -125,7 +157,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	for _, pkg := range pkgs {
 		var mine []mutator.Extra
 		mine, extras = mutator.PackageExtras(pkg, extras)
-		u, err := genUnit(pkg, *out, ops, mine, stderr)
+		u, err := genUnit(pkg, *out, mutator.Options{Operators: ops, TypeCheck: true, Diff: mutator.DiffStmt, Critical: critical}, mine, stderr)
 		if err != nil {
 			return err
 		}
@@ -141,6 +173,20 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if len(units) == 0 {
 		return errors.New("test: no package with tests")
 	}
+	// Each package gets the accept entries of its own mutants; an entry no
+	// package has is stale here, once.
+	known := map[string]bool{}
+	for _, u := range units {
+		for _, m := range u.mutants {
+			known[m.ID] = true
+		}
+	}
+	var missing []runner.StaleAccept
+	for _, a := range accepts {
+		if !known[a.ID] {
+			missing = append(missing, runner.StaleAccept{Accept: a, Why: "missing"})
+		}
+	}
 	p := max(1, min(*parallel, len(units)))
 	if *jobs == 0 {
 		*jobs = max(1, runtime.GOMAXPROCS(0)/p)
@@ -154,6 +200,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		g.Go(func() error {
 			opts := runner.Options{
 				Mutants: u.mutants, Dir: u.pkg.Dir, TestSrcs: u.testSrcs, InDiff: diff, DiffExpand: true,
+				Accepted: u.accepts(accepts), Only: onlyIDs,
 				TimeoutConst: 2 * time.Second, SkipFailing: *skipFailing, NoWeak: !*weak, FirstKill: firstKill, Jobs: *jobs, Log: log,
 			}
 			var err error
@@ -177,7 +224,8 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 	merged := runner.Merge(reports...)
-	result := testOutput{Packages: make([]testPackage, len(units)), Totals: merged.Totals, Regressions: merged.Regressions}
+	merged.StaleAccepts = append(merged.StaleAccepts, missing...)
+	result := testOutput{Packages: make([]testPackage, len(units)), Totals: merged.Totals, Regressions: merged.Regressions, StaleAccepts: merged.StaleAccepts}
 	for i, u := range units {
 		result.Packages[i] = testPackage{Pkg: u.pkg.PkgPath, Report: filepath.Join(u.dir, "report.json"), Totals: reports[i].Totals}
 	}
@@ -191,7 +239,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 // injected runtime, overlay.json, mutants.json and blocks.json under
 // <out>/<pkg>, extras (gen -extra) included. A package without _test.go
 // files returns nil: it has no test binary to run.
-func genUnit(pkg *packages.Package, out string, ops []mutator.Operator, extras []mutator.Extra, stderr io.Writer) (*testUnit, error) {
+func genUnit(pkg *packages.Package, out string, opts mutator.Options, extras []mutator.Extra, stderr io.Writer) (*testUnit, error) {
 	testSrcs, err := filepath.Glob(filepath.Join(pkg.Dir, "*_test.go"))
 	if err != nil || len(testSrcs) == 0 {
 		return nil, err
@@ -203,7 +251,6 @@ func genUnit(pkg *packages.Package, out string, ops []mutator.Operator, extras [
 	if err := os.RemoveAll(filepath.Join(u.dir, "schemata")); err != nil {
 		return nil, err
 	}
-	opts := mutator.Options{Operators: ops, TypeCheck: true, Diff: mutator.DiffStmt}
 	u.mutants = mutator.Generate(pkg, opts)
 	u.mutants = append(u.mutants, generateExtra(pkg, u.mutants, extras, opts, stderr)...)
 	blocks := mutator.Blocks(pkg)

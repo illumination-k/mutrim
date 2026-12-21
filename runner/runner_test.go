@@ -1428,3 +1428,156 @@ func TestRunFirstKill(t *testing.T) {
 		}
 	}
 }
+
+// Only re-checks the named mutants: they run even with a previous result,
+// every other result and the trace of every row reaching none of them is
+// the previous report's, so the report is still whole.
+func TestRunOnly(t *testing.T) {
+	bin, mutants := buildFixture(t)
+	first, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: fixtureDir, Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target runner.Result
+	for _, r := range first.Results {
+		if r.Status == runner.Killed && len(r.KilledBy) == 1 {
+			target = r
+			break
+		}
+	}
+	// A marker the rerun must overwrite, and one it must keep.
+	prev := *first
+	prev.Results = slices.Clone(first.Results)
+	prev.Tests = slices.Clone(first.Tests)
+	for i := range prev.Results {
+		prev.Results[i].DurationMS = -1
+	}
+	for i := range prev.Tests {
+		prev.Tests[i].DurationMS = -1
+	}
+	var logs bytes.Buffer
+	rep, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: fixtureDir, Timeout: 3 * time.Second, Previous: &prev, Only: []string{target.MutantID}, Log: &logs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Results) != len(first.Results) {
+		t.Fatalf("results = %d, want the whole report's %d", len(rep.Results), len(first.Results))
+	}
+	for _, r := range rep.Results {
+		if rerun := r.MutantID == target.MutantID; rerun != (r.DurationMS >= 0) {
+			t.Errorf("%s: duration %d, rerun %v", r.MutantID, r.DurationMS, rerun)
+		}
+	}
+	if got := result(t, rep, target.MutantID); got.Status != runner.Killed || !slices.Equal(got.KilledBy, target.KilledBy) {
+		t.Errorf("re-checked %+v, want %+v", got, target)
+	}
+	for _, tt := range rep.Tests {
+		if reaches := slices.Contains(tt.Sites, target.MutantID); reaches != (tt.DurationMS >= 0) {
+			t.Errorf("%s: duration %d, reaches the re-checked mutant %v: only its rows are traced again", tt.Name, tt.DurationMS, reaches)
+		}
+	}
+	none, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: fixtureDir, Timeout: 3 * time.Second, Only: []string{target.MutantID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if none.Totals.Skipped != len(mutants)-1 {
+		t.Errorf("without a previous report: %d skipped, want every other mutant", none.Totals.Skipped)
+	}
+}
+
+// An accepted survivor is ACCEPTED, with its verdict kept and out of the
+// score; an accepted mutant that is killed, excluded or gone is a stale
+// entry; dropping the entry scores the survivor again, even from a
+// previous report.
+func TestRunAccepted(t *testing.T) {
+	bin, mutants := buildPkg(t, equivalentDir)
+	byFunc := map[string]mutator.Mutant{}
+	for _, m := range mutants {
+		byFunc[m.Func+" "+m.Description] = m
+	}
+	maxBoundary, scale, record := byFunc["Max > -> >="], byFunc["Scale * -> /"], byFunc["Record > -> >="]
+	first, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var killed string
+	for _, r := range first.Results {
+		if r.Status == runner.Killed {
+			killed = r.MutantID
+		}
+	}
+	accepts := []runner.Accept{
+		{ID: maxBoundary.ID, Reason: "equivalent: both branches return a"},
+		{ID: scale.ID, Reason: "x * 1"},
+		{ID: killed, Reason: "old"},
+		{ID: "0000000000000000", Reason: "gone"},
+		{ID: record.ID, Reason: "intended"},
+	}
+	rep, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second, Accepted: accepts, Previous: first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := result(t, rep, maxBoundary.ID); r.Status != runner.Accepted || r.Verdict != runner.Lived || r.Reason != accepts[0].Reason {
+		t.Errorf("accepted survivor = %+v", r)
+	}
+	if rep.Totals.Accepted != 2 || rep.Totals.Lived != first.Totals.Lived-2 || rep.Totals.Score <= first.Totals.Score {
+		t.Errorf("totals = %+v, first %+v: want the survivor out of the score", rep.Totals, first.Totals)
+	}
+	why := map[string]string{}
+	for _, s := range rep.StaleAccepts {
+		why[s.ID] = s.Why
+	}
+	if want := map[string]string{scale.ID: "excluded", killed: "killed", "0000000000000000": "missing"}; !maps.Equal(why, want) {
+		t.Errorf("stale accepts = %v, want %v", why, want)
+	}
+	again, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second, Previous: rep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{maxBoundary.ID, record.ID} {
+		if r := result(t, again, id); r.Status != runner.Lived || r.Reason != "" || again.Totals.Accepted != 0 {
+			t.Errorf("without the entry = %+v, want LIVED again", r)
+		}
+	}
+}
+
+// A critical survivor fails the run's check unless accepted, and a
+// sample never leaves a critical mutant out.
+func TestRunCritical(t *testing.T) {
+	bin, mutants := buildPkg(t, equivalentDir)
+	mutants = slices.Clone(mutants)
+	var boundary string
+	for i, m := range mutants {
+		if m.Func == "Max" {
+			mutants[i].Critical = true
+			if m.Description == "> -> >=" {
+				boundary = m.ID
+			}
+		}
+	}
+	rep, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second, Sample: 0.0001, Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rep.Results {
+		if r.Critical && r.Status == runner.Skipped {
+			t.Errorf("%s: a critical mutant was sampled out", r.MutantID)
+		}
+	}
+	if !slices.Contains(rep.CriticalSurvivors, boundary) || rep.Totals.Critical == nil || rep.Totals.Critical.Survived == 0 {
+		t.Errorf("critical survivors = %v, totals %+v; want Max's boundary mutant", rep.CriticalSurvivors, rep.Totals.Critical)
+	}
+	if cerr := (runner.Threshold{}).Check(rep); cerr == nil || !strings.Contains(cerr.Error(), "critical") {
+		t.Errorf("check = %v, want the critical survivor to fail it", cerr)
+	}
+	accepted, err := runner.Run(t.Context(), runner.Options{
+		TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second,
+		Accepted: []runner.Accept{{ID: boundary, Reason: "equivalent"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accepted.CriticalSurvivors) != 0 || (runner.Threshold{}).Check(accepted) != nil {
+		t.Errorf("accepted: critical survivors %v, want none", accepted.CriticalSurvivors)
+	}
+}

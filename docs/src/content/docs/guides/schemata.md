@@ -28,7 +28,10 @@ as a dependency; `mutrim test` injects the runtime through the overlay instead. 
 `TEST_UNDECLARED_OUTPUTS_DIR`, and `-previous report.json` copies earlier results forward
 so only new mutants execute. With `-test-srcs` (the package's `_test.go` files;
 `-extra-test-srcs pkg=files` for an `-extra-test`) each test in `report.json` carries the
-SHA-256 of its function's source, and a result is copied forward only while its tests are
+SHA-256 of its function's source, together with the declarations of the test files it uses
+(a helper, a method of a test type, a table it ranges over, transitively) and the testdata
+files its string literals name (`"testdata/in.json"`, a testdata directory or glob), and a
+result is copied forward only while its tests are
 unchanged: a KILLED / TIMEOUT while every test in `killed_by` still exists, reaches the mutant
 and has the same hash; any other result while the tests reaching the mutant and their hashes
 are the same, so a new or rewritten test gets its chance at a survivor. `mutation_test`

@@ -69,3 +69,28 @@ LIVED・NO_COVERAGE・SUSPECT_EQUIVALENT の各ミュータントに、unified d
 al., FSE 2025: Meta で生成テストの 73% が採用された) か、等価性を判定する (Tian et al.,
 ISSTA 2024) ループに必要なものである。`-srcs` はソースとその `_test.go` を含むファイルや
 ディレクトリを指す。
+
+各エントリは、テストが欠陥の検出のどの段階を取りこぼしているか (`gap`、RIPR に基づく) と、
+それをキルするテストへの `hint` も持つ。`not_reached` (どのテストもそのコードを実行しない)、
+`not_infected` (実行はするが、どのテストもミュータントに別の値を計算させない。境界値の入力が
+欠けている。そのようなテストには `uninfected` が付く)、`not_detected` (値は変わるが、それを
+検証するアサーションがない)、`suspect_equivalent` (等価と判定するか、区別できる入力を探す) である。
+
+ループは `run -only <id>` (`mutrim test -only <id>`) で生存ミュータント 1 つを数秒で再確認できる。
+そのミュータントは `-previous` にかかわらず実行され、その他の結果は `-previous` から引き継がれ、
+新規・書き換え・そのミュータントに到達するテストだけが再トレースされる。レポートは全体のまま
+なので、次の実行の `-previous` にできる。
+
+等価な、または意図どおりの生存ミュータントは、テストの代わりに accept ファイルに記録する。
+`mutrim accept -reason "..." <id>` はそれを `mutrim.accepted.json` に加え (`-file` で別のファイル、
+`-remove` で削除)、このファイルはコードと一緒にコミットする。`run -accept <file>` (`mutrim test`
+は `mutrim.accepted.json` があれば読む) は、受け入れた生存ミュータントを `ACCEPTED` とし、観測した
+ステータスを `verdict` に、ファイルの理由を `reason` に残す。これはどのスコアにも弱点にも
+しきい値にも数えない (`totals.accepted`)。受け入れたミュータントも実行され、もう当てはまらない
+エントリは `stale_accepts` に列挙される。`killed` (今はテストが kill する)、`not_viable`、
+`excluded` (フィルタ・ディレクティブ・静的ルールがすでに除外している)、`missing` (その ID の
+ミュータントがもうない。コードが変わった) である。ミュータントの ID はコンテンツハッシュなので、
+エントリはコードの移動には耐えるが、変異したサイトの編集には耐えない。
+
+`skills/mutrim-kill-survivors/SKILL.md` は、このループのための Claude Code スキルである。
+エクスポートし、gap に応じて対処し、`-only` で再確認し、等価なものを accept する。
