@@ -325,7 +325,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			*r = Result{MutantID: m.ID, Status: Equivalent}
 		case !m.Viable:
 			*r = Result{MutantID: m.ID, Status: NotViable}
-		case !o.keeps(m.ID):
+		case !o.keeps(m.ID) && !m.Critical:
 			*r = Result{MutantID: m.ID, Status: Skipped}
 		case len(reachers[m.ID]) == 0:
 			*r = Result{MutantID: m.ID, Status: NoCoverage}
@@ -354,7 +354,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 	for i, r := range results {
 		if r != nil {
-			r.Class, r.FuncHash = o.Mutants[i].Class, o.Mutants[i].FuncHash
+			r.Class, r.FuncHash, r.Critical = o.Mutants[i].Class, o.Mutants[i].FuncHash, o.Mutants[i].Critical
 			r.Changed = changed[r.MutantID]
 			report.Results = append(report.Results, *r)
 		}

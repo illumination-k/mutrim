@@ -1540,3 +1540,44 @@ func TestRunAccepted(t *testing.T) {
 		}
 	}
 }
+
+// A critical survivor fails the run's check unless accepted, and a
+// sample never leaves a critical mutant out.
+func TestRunCritical(t *testing.T) {
+	bin, mutants := buildPkg(t, equivalentDir)
+	mutants = slices.Clone(mutants)
+	var boundary string
+	for i, m := range mutants {
+		if m.Func == "Max" {
+			mutants[i].Critical = true
+			if m.Description == "> -> >=" {
+				boundary = m.ID
+			}
+		}
+	}
+	rep, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second, Sample: 0.0001, Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rep.Results {
+		if r.Critical && r.Status == runner.Skipped {
+			t.Errorf("%s: a critical mutant was sampled out", r.MutantID)
+		}
+	}
+	if !slices.Contains(rep.CriticalSurvivors, boundary) || rep.Totals.Critical == nil || rep.Totals.Critical.Survived == 0 {
+		t.Errorf("critical survivors = %v, totals %+v; want Max's boundary mutant", rep.CriticalSurvivors, rep.Totals.Critical)
+	}
+	if cerr := (runner.Threshold{}).Check(rep); cerr == nil || !strings.Contains(cerr.Error(), "critical") {
+		t.Errorf("check = %v, want the critical survivor to fail it", cerr)
+	}
+	accepted, err := runner.Run(t.Context(), runner.Options{
+		TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second,
+		Accepted: []runner.Accept{{ID: boundary, Reason: "equivalent"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accepted.CriticalSurvivors) != 0 || (runner.Threshold{}).Check(accepted) != nil {
+		t.Errorf("accepted: critical survivors %v, want none", accepted.CriticalSurvivors)
+	}
+}

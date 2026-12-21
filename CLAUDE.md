@@ -326,6 +326,9 @@ loading/analysis.
   `[{id, reason}]`; an accepted survivor is `ACCEPTED` with its `verdict`, out of every
   score; accepted mutants still run, and an entry that stops applying is in `stale_accepts`.
   `Previous` results are un-accepted before reuse, so removing an entry scores it again.
+- Critical code (`gen -critical` globs, `//mutrim:critical` doc comment, `Mutant.Critical`):
+  a critical survivor (suspects included) is in `critical_survivors` and fails
+  `Threshold.Check` whatever the bounds, unless accepted; a sample never drops one.
 - With `-previous`, `report.json` carries `regressions` (`runner.CompareKills`): the mutants
   the previous run killed that now survive on an unchanged `func_hash`, with the killers that
   are gone, so deleting a redundant test can be checked; `-fail-on-regression` makes it a gate.

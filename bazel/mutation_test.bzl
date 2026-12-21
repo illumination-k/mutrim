@@ -64,6 +64,7 @@ def _mutrim_schemata_impl(ctx):
     if ctx.attr.exclude_re:
         args.add("-exclude-re", ctx.attr.exclude_re)
     args.add_joined("-arid", ctx.attr.arid, join_with = ",", omit_if_empty = True)
+    args.add_joined("-critical", ctx.attr.critical, join_with = ",", omit_if_empty = True)
     if ctx.attr.no_arid:
         args.add("-no-arid")
     args.add("-schemata", overlay.dirname)
@@ -148,6 +149,9 @@ regexp (`mutrim gen -exclude-re`).""",
         "arid": attr.string_list(
             doc = """Extends the built-in arid rules with callee globs: the mutants of a
 matching call and of its arguments are ignored (`mutrim gen -arid`).""",
+        ),
+        "critical": attr.string_list(
+            doc = "Globs over the file path whose mutants are critical (`mutrim gen -critical`).",
         ),
         "no_arid": attr.bool(
             doc = """Turns the built-in arid rules off; `arid` still applies
@@ -393,6 +397,8 @@ def mutation_test(
         exclude_re = "",
         arid = [],
         no_arid = False,
+        critical = [],
+        accept = None,
         subtests = False,
         confirm_kills = 1,
         confirm_baseline = 1,
@@ -505,6 +511,13 @@ def mutation_test(
             (`mutrim gen -arid`).
         no_arid: turns the built-in arid rules off; `arid` still applies
             (`mutrim gen -no-arid`).
+        critical: globs over the file path whose mutants are critical, like a
+            function documented `//mutrim:critical`: a critical survivor
+            fails the test unless an accept file keeps it, and `sample`
+            never leaves one out (`mutrim gen -critical`).
+        accept: an accept file (`mutrim accept`, usually
+            `mutrim.accepted.json`): its survivors are `ACCEPTED`, out of every
+            score and of the critical check (`mutrim run -accept`).
         subtests: makes each subtest a row of the kill matrix
             (`mutrim run -subtests`).
         confirm_kills: reruns a mutant's killing tests until each has failed
@@ -582,6 +595,7 @@ def mutation_test(
         exclude_re = exclude_re,
         arid = arid,
         no_arid = no_arid,
+        critical = critical,
         testonly = True,
         visibility = ["//visibility:private"],
     )
@@ -627,6 +641,7 @@ def mutation_test(
         args = ["bazel-test", "-test-bin", "$(rlocationpath :{}_test)".format(schemata), "-mutants", "$(rlocationpath :{})".format(mutants), "-blocks", "$(rlocationpath :{})".format(blocks)] +
                ["-test-src=$(rlocationpath {})".format(src) for src in srcs] +
                ["-extra-test=$(rlocationpath {})".format(t) for t in extra] +
+               (["-accept=$(rlocationpath {})".format(accept)] if accept else []) +
                ["$(rlocationpaths :{})".format(lib_srcs), "--"] +
                (["-subtests"] if subtests else []) +
                (["-confirm-kills={}".format(confirm_kills)] if confirm_kills > 1 else []) +
@@ -641,7 +656,7 @@ def mutation_test(
                (["-threshold-covered={}".format(threshold_covered)] if threshold_covered != None else []) +
                (["-sample={}".format(sample)] if sample != None else []) +
                (["-seed={}".format(seed)] if seed != None else []),
-        data = [":" + schemata + "_test", ":" + mutants, ":" + blocks, ":" + lib_srcs] + srcs + extra,
+        data = [":" + schemata + "_test", ":" + mutants, ":" + blocks, ":" + lib_srcs] + srcs + extra + ([accept] if accept else []),
         # Makes the rules_go test binary change to its package directory
         # under the runfiles tree, as it does when Bazel runs it directly.
         env = {"GO_TEST_RUN_FROM_BAZEL": "1"} | env,

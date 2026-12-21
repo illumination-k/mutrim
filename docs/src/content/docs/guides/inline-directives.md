@@ -28,3 +28,7 @@ The operator list is optional and defaults to every operator, which `all` spells
 A first word that does not name operators starts the reason instead, so a reason never needs
 quoting. A `//mutrim:disable` that nothing closes runs to the end of the file. A directive
 wins over the `gen` filters, which are only consulted for a site no directive covers.
+
+`//mutrim:critical` in a function's doc comment works the other way round: every mutant of
+the function must be killed or accepted, or the run fails (see
+[Thresholds](../thresholds/#critical-code)).

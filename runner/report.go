@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/illumination-k/mutrim/mutator"
 )
@@ -126,6 +127,9 @@ type Result struct {
 	// Class is the mutant's class (mutator.Mutant.Class), which
 	// Totals.Classes groups the score by.
 	Class string `json:"class,omitempty"`
+	// Critical copies mutator.Mutant.Critical: a survivor fails the run
+	// (Report.CriticalSurvivors).
+	Critical bool `json:"critical,omitzero"`
 	// FuncHash is the hash of the mutant's function the result was
 	// observed with (mutator.Mutant.FuncHash). Options.Previous copies the
 	// result forward only while it is unchanged.
@@ -218,6 +222,10 @@ type Totals struct {
 	// Diff is the score of a run a diff scoped (a result is Skipped or
 	// Changed); nil otherwise.
 	Diff *DiffTotals `json:"diff,omitempty"`
+	// Critical scores the critical mutants on their own, a
+	// SUSPECT_EQUIVALENT among them always counted as a survivor; nil
+	// when the run has none.
+	Critical *ClassTotals `json:"critical,omitempty"`
 }
 
 // DiffTotals scores a run scoped to a diff twice: over the mutants on its
@@ -259,6 +267,10 @@ type Report struct {
 	Regressions *Regressions `json:"regressions,omitempty"`
 	// StaleAccepts lists the accept file's entries that no longer apply.
 	StaleAccepts []StaleAccept `json:"stale_accepts,omitempty"`
+	// CriticalSurvivors lists the critical mutants that survived (LIVED,
+	// NO_COVERAGE, SUSPECT_EQUIVALENT) and are not accepted; any fails
+	// the run after the report is written.
+	CriticalSurvivors []string `json:"critical_survivors,omitempty"`
 }
 
 // Accept is an entry of an accept file (`mutrim accept`, committed with
@@ -429,7 +441,16 @@ func Merge(reports ...*Report) *Report {
 func (r *Report) total() {
 	t := Totals{Classes: map[string]ClassTotals{}}
 	var diff DiffTotals
+	var critical ClassTotals
+	r.CriticalSurvivors = nil
 	for _, res := range r.Results {
+		if res.Critical {
+			strict := &Report{CountSuspect: true}
+			strict.add(&critical, res.Status)
+			if strict.Survived(res.Status) {
+				r.CriticalSurvivors = append(r.CriticalSurvivors, res.MutantID)
+			}
+		}
 		t.Mutants++
 		class := cmp.Or(res.Class, mutator.ClassDefault)
 		c := t.Classes[class]
@@ -475,6 +496,9 @@ func (r *Report) total() {
 	if t.Skipped > 0 || diff.ChangedLines.Mutants > 0 {
 		t.Diff = &diff
 	}
+	if critical.Mutants > 0 {
+		t.Critical = &critical
+	}
 	killed, covered := r.scored(t)
 	if viable := covered + t.NoCoverage; viable > 0 {
 		t.Score = float64(killed) / float64(viable)
@@ -517,12 +541,16 @@ type Threshold struct {
 	Score, Covered float64
 }
 
-// Check returns an error naming each score of r below its bound. A score
-// with nothing to count (an empty shard, a run whose every mutant was
-// skipped) passes.
+// Check returns an error naming each score of r below its bound, and the
+// critical survivors, which fail a run whatever its bounds. A score with
+// nothing to count (an empty shard, a run whose every mutant was skipped)
+// passes.
 func (th Threshold) Check(r *Report) error {
 	killed, covered := r.scored(r.Totals)
 	var errs []error
+	if n := len(r.CriticalSurvivors); n > 0 {
+		errs = append(errs, fmt.Errorf("%d critical mutants survive (kill them, or accept them with a reason): %s", n, strings.Join(r.CriticalSurvivors, ", ")))
+	}
 	if viable := covered + r.Totals.NoCoverage; th.Score > 0 && viable > 0 && r.Totals.Score < th.Score {
 		errs = append(errs, fmt.Errorf("score %.4f (%d of %d killed) is below the threshold %g", r.Totals.Score, killed, viable, th.Score))
 	}

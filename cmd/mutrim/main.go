@@ -43,6 +43,20 @@ const extraUsage = `JSON file of externally proposed mutants (an LLM's, or rewri
 	`and embedded as operator "extra"; an entry naming no single site is reported ` +
 	`on stderr and skipped`
 
+// criticalUsage documents the -critical flag of gen and test.
+const criticalUsage = `comma-separated globs matched like -files' (the path, its base name, the path relative to the working directory: "auth/*.go", "billing.go") ` +
+	`whose mutants are critical, like a function whose doc comment says //mutrim:critical: ` +
+	`a critical survivor fails the run unless an accept file keeps it, and a sample never leaves one out`
+
+// criticalGlobs reads -critical.
+func criticalGlobs(v string) ([]string, error) {
+	if v == "" {
+		return nil, nil
+	}
+	globs := strings.Split(v, ",")
+	return globs, mutator.CheckGlobs("critical", globs)
+}
+
 // aridUsage documents the -arid flag of gen.
 const aridUsage = `comma-separated globs over the callee ("(*Metrics).Observe", ` +
 	`"(*slog.Logger).Info") extending the built-in arid rules: a matching call ` +
@@ -171,6 +185,7 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 	importcfg := fs.String("importcfg", "", "dependencies' export data in go build -importcfg format (with -importpath)")
 	stdlib := fs.String("stdlib", "", "directory of compiled standard-library packages, <dir>/<goos_goarch>/<path>.a (with -importpath)")
 	tags := fs.String("tags", "", "comma-separated build tags (with -importpath)")
+	criticalFlag := fs.String("critical", "", criticalUsage)
 	extraPath := fs.String("extra", "", extraUsage)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -198,6 +213,10 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	critical, err := criticalGlobs(*criticalFlag)
+	if err != nil {
+		return err
+	}
 
 	var pkgs []*packages.Package
 	if *importPath != "" {
@@ -219,7 +238,7 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 	mutants, blocks := []mutator.Mutant{}, []mutator.Block{}
 	overlay := mutator.Overlay{Replace: map[string]string{}}
 	for _, pkg := range pkgs {
-		opts := mutator.Options{Operators: ops, TypeCheck: !*noCheck, Filter: filter, Diff: diff}
+		opts := mutator.Options{Operators: ops, TypeCheck: !*noCheck, Filter: filter, Diff: diff, Critical: critical}
 		ms := mutator.Generate(pkg, opts)
 		var mine []mutator.Extra
 		mine, extras = mutator.PackageExtras(pkg, extras)
@@ -1074,6 +1093,7 @@ func runBazelTest(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	testBin := fs.String("test-bin", "", "runfiles path of the schemata test binary (required)")
 	mutantsPath := fs.String("mutants", "", "runfiles path of mutants.json (required)")
 	blocksPath := fs.String("blocks", "", "runfiles path of blocks.json, for the uncovered listing of minimize.json")
+	acceptPath := fs.String("accept", "", "runfiles path of an accept file (mutrim accept), passed to run -accept")
 	var testSrcs []string
 	fs.Func("test-src", "runfiles path of a test source, scanned for the mutrim:keep tag and hashed for report.json (repeatable)", func(s string) error {
 		testSrcs = append(testSrcs, s)
@@ -1139,6 +1159,13 @@ func runBazelTest(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	if diff := os.Getenv("MUTRIM_IN_DIFF"); diff != "" {
 		runArgs = append(runArgs, "-in-diff", diff)
+	}
+	if *acceptPath != "" {
+		accept, err := rlocations(rf, []string{*acceptPath})
+		if err != nil {
+			return err
+		}
+		runArgs = append(runArgs, "-accept", accept[0])
 	}
 	// A score below the threshold still wrote report.json, so the other
 	// outputs are written before the test fails.

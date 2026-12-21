@@ -521,3 +521,35 @@ func TestFuncHash(t *testing.T) {
 		}
 	}
 }
+
+// A mutant is critical when its file matches Options.Critical or its
+// function's doc comment says //mutrim:critical.
+func TestCritical(t *testing.T) {
+	file, err := filepath.Abs("testdata/control/control.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Clean(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagged := strings.Replace(string(src), "func Sum(", "//mutrim:critical\nfunc Sum(", 1)
+	cfg := &packages.Config{Mode: mutator.LoadMode, Overlay: map[string][]byte{file: []byte(tagged)}}
+	pkgs, err := packages.Load(cfg, "./testdata/control")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range mutator.Generate(pkgs[0], mutator.Options{}) {
+		if m.Critical != (m.Func == "Sum") {
+			t.Errorf("%s %s: critical = %v", m.Func, m.Description, m.Critical)
+		}
+	}
+	for _, m := range mutator.Generate(pkgs[0], mutator.Options{Critical: []string{"testdata/control/*.go"}}) {
+		if !m.Critical {
+			t.Errorf("%s %s: not critical under a glob matching its file", m.Func, m.Description)
+		}
+	}
+	if err := mutator.CheckGlobs("critical", []string{"["}); err == nil {
+		t.Error("a bad glob must be an error")
+	}
+}

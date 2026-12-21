@@ -14,6 +14,7 @@ import (
 //	//mutrim:disable-next-line [op,...] [reason]  the line below
 //	//mutrim:disable-func [op,...] [reason]       a function's doc comment
 //	//mutrim:enable                               closes every open disable
+//	//mutrim:critical                             a function's doc comment: no mutant of it may survive
 //
 // The operator list is optional and defaults to every operator, which
 // "all" spells explicitly. A first word that does not name operators
@@ -29,6 +30,19 @@ const (
 	ruleDisableNextLine = "disable-next-line"
 	ruleDisableFunc     = "disable-func"
 )
+
+// critical reports whether fn's doc comment carries //mutrim:critical.
+func critical(fn *ast.FuncDecl) bool {
+	if fn == nil || fn.Doc == nil {
+		return false
+	}
+	for _, c := range fn.Doc.List {
+		if verb, _, ok := directive(c.Text); ok && verb == "critical" {
+			return true
+		}
+	}
+	return false
+}
 
 // disable is one directive's effect: the inclusive line range it covers,
 // the operators it suppresses (nil means every operator), the rule it is

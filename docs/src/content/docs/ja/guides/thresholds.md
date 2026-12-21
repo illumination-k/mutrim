@@ -24,3 +24,15 @@ description: "ミューテーションスコアが低すぎる実行を失敗さ
 -fail-on-regression`) は、この一覧が空でなければ出力を書き出した後に失敗する。前回のレポートが
 なければ `regressions` は存在せず、このフラグは比較しなかったことを stderr に出すだけである。
 比較がないことを検出力が保たれたとは読まない。
+
+## 重要なコード
+
+全体のスコアにかかわらず、生存ミュータントを 1 つも残せないコードがある。認証、課金、移行が
+依存するチェックなどである。`gen -critical` (`mutation_test` の `critical` 属性、`mutrim test
+-critical`) は `-files` と同じように照合する glob を取り、関数のドキュメントコメントの
+`//mutrim:critical` はその関数を指定する。それらのミュータントは `mutants.json` と
+`report.json` で `"critical": true` となる。生存した重要なミュータント (`LIVED`、`NO_COVERAGE`、
+`-count-suspect` がなくても `SUSPECT_EQUIVALENT`) は `critical_survivors` に列挙され、しきい値の
+有無にかかわらず、出力を書き出した後に実行を失敗させる。`totals.critical` はそれらだけで採点する。
+これを許容する唯一の方法は accept すること (`mutrim accept`、`mutation_test` の `accept` 属性)
+であり、その理由が記録に残る。`-sample` は重要なミュータントを決して除外しない。

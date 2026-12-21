@@ -100,6 +100,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	skipFailing := fs.Bool("skip-failing", false, "run the mutants without the tests that fail on their own instead of stopping (see run -skip-failing)")
 	doMinimize := fs.Bool("minimize", false, "also write <out>/minimize.json over every package")
 	extraPath := fs.String("extra", "", extraUsage)
+	criticalFlag := fs.String("critical", "", criticalUsage)
 	formats := fs.String("report", "", `comma-separated report formats to write to <out>: "stryker" (mutation-report.json), "html" (mutation-report.html), "github" (annotations.txt)`)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -120,6 +121,10 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	firstKill, err := parseMatrix(*matrix)
 	if err != nil {
 		return fmt.Errorf("test: %w", err)
+	}
+	critical, err := criticalGlobs(*criticalFlag)
+	if err != nil {
+		return err
 	}
 	accepts, err := readAccepts(*acceptPath, true)
 	if err != nil {
@@ -152,7 +157,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	for _, pkg := range pkgs {
 		var mine []mutator.Extra
 		mine, extras = mutator.PackageExtras(pkg, extras)
-		u, err := genUnit(pkg, *out, ops, mine, stderr)
+		u, err := genUnit(pkg, *out, mutator.Options{Operators: ops, TypeCheck: true, Diff: mutator.DiffStmt, Critical: critical}, mine, stderr)
 		if err != nil {
 			return err
 		}
@@ -234,7 +239,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 // injected runtime, overlay.json, mutants.json and blocks.json under
 // <out>/<pkg>, extras (gen -extra) included. A package without _test.go
 // files returns nil: it has no test binary to run.
-func genUnit(pkg *packages.Package, out string, ops []mutator.Operator, extras []mutator.Extra, stderr io.Writer) (*testUnit, error) {
+func genUnit(pkg *packages.Package, out string, opts mutator.Options, extras []mutator.Extra, stderr io.Writer) (*testUnit, error) {
 	testSrcs, err := filepath.Glob(filepath.Join(pkg.Dir, "*_test.go"))
 	if err != nil || len(testSrcs) == 0 {
 		return nil, err
@@ -246,7 +251,6 @@ func genUnit(pkg *packages.Package, out string, ops []mutator.Operator, extras [
 	if err := os.RemoveAll(filepath.Join(u.dir, "schemata")); err != nil {
 		return nil, err
 	}
-	opts := mutator.Options{Operators: ops, TypeCheck: true, Diff: mutator.DiffStmt}
 	u.mutants = mutator.Generate(pkg, opts)
 	u.mutants = append(u.mutants, generateExtra(pkg, u.mutants, extras, opts, stderr)...)
 	blocks := mutator.Blocks(pkg)
