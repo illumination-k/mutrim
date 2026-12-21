@@ -269,6 +269,8 @@ type Report struct {
 	Regressions *Regressions `json:"regressions,omitempty"`
 	// StaleAccepts lists the accept file's entries that no longer apply.
 	StaleAccepts []StaleAccept `json:"stale_accepts,omitempty"`
+	// OverBudget counts the mutants Options.TimeBudget left Skipped.
+	OverBudget int `json:"over_budget,omitzero"`
 	// Warnings says what makes the run see less than it seems to (a test
 	// starting a subprocess, a changed test file left out of the run).
 	Warnings []string `json:"warnings,omitempty"`

@@ -15,3 +15,15 @@ bookkeeping: with the same `-seed`, every shard of a run and every `-previous` r
 the same mutants. `minimize` takes the kills as they are — a kill of a kept mutant is
 still a kill — but the requirements the sample left out may have changed the verdicts, so
 a `redundant` test is weaker under sampling.
+
+`run -per-line` (the `per_line` attribute, `mutrim test -per-line`) keeps one mutant of each
+source line instead, the one with the lowest hash of its ID and `-seed` among the mutants that
+would run, so the pick too is the same in every shard and `-previous` run; it combines with
+`-sample`. Google runs one mutant per line for code review (Petrović et al., ICSE-SEIP 2018:
+820 → 77 mutants per change), since the mutants of one line mostly die together.
+
+`run -time-budget 20m` (the `time_budget` attribute, `mutrim test -time-budget`) stops
+starting mutants once the run has taken that long: the started ones finish, the rest are
+`SKIPPED` and counted in `over_budget`. What a budgeted run covers depends on the machine, so
+pair it with `-previous`: the next run copies the finished results forward and starts on
+the rest. A critical mutant is never sampled or picked out, but a budget can still skip it.

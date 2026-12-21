@@ -38,6 +38,38 @@ func (o Options) keeps(id string) bool {
 	return sampleHash(id, o.Seed) < o.Sample
 }
 
+// perLine picks, with Options.PerLine, one mutant of each source line: of
+// the mutants the sample could select on a line (selectable), the one
+// with the lowest sampleHash under Options.Seed, so the pick is the same
+// in every shard and incremental run with the seed. It returns the
+// picked IDs, or nil without PerLine. One mutant per line keeps nearly
+// all the value of a run at a fraction of its mutants (Petrović et al.,
+// ICSE-SEIP 2018: 820 → 77 mutants per change at Google).
+func (o Options) perLine(scope map[string]bool) map[string]bool {
+	if !o.PerLine {
+		return nil
+	}
+	type line struct {
+		file string
+		n    int
+	}
+	best := map[line]string{}
+	for _, m := range o.Mutants {
+		if !selectable(scope, m) {
+			continue
+		}
+		k := line{m.File, m.Line}
+		if cur, ok := best[k]; !ok || sampleHash(m.ID, o.Seed) < sampleHash(cur, o.Seed) {
+			best[k] = m.ID
+		}
+	}
+	picked := map[string]bool{}
+	for _, id := range best {
+		picked[id] = true
+	}
+	return picked
+}
+
 // selectable reports whether the sample could select m: m is within the
 // diff's scope (or the run has no diff) and passes the exclusions that
 // precede the sample in Run's switch, so it would run without one.

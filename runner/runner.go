@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -138,6 +139,16 @@ type Options struct {
 	// (Totals.Sampled records the fraction kept). Zero or one keeps
 	// everything.
 	Sample float64
+	// PerLine keeps one mutant of each source line, picked by a hash of
+	// its ID and Seed (perLine), and reports the rest Skipped, on top of
+	// Sample: a cheap run that still touches every line.
+	PerLine bool
+	// TimeBudget stops starting mutants once the run has taken this long:
+	// the mutants not started yet are Skipped (Report.OverBudget counts
+	// them), the started ones finish. Zero is no budget. A budget makes
+	// the run's coverage of the mutants depend on the machine, so pair it
+	// with Previous, which then picks up where the last run stopped.
+	TimeBudget time.Duration
 	// Seed is the seed of the Sample selection: the same seed keeps the
 	// same mutants in every shard of a run and in every incremental run
 	// with the same seed. Zero is a seed like any other.
@@ -230,6 +241,7 @@ func (o Options) qualifyAll(rows []row) []string {
 // reach; Options.Sample keeps a fraction of the mutants, selected by a
 // hash of their ID and Seed, the rest reported Skipped.
 func Run(ctx context.Context, o Options) (*Report, error) {
+	start := time.Now()
 	if err := o.setup(); err != nil {
 		return nil, err
 	}
@@ -292,6 +304,8 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 
 	changed, scope := o.diffScope(tests)
+	lines := o.perLine(scope)
+	var overBudget atomic.Int64
 	report := &Report{BaselineMS: baseMS, TimeoutMS: maxTimeout.Milliseconds(), CountSuspect: o.CountSuspect, Tests: tests, Results: []Result{}}
 	if len(o.Mutants) > 0 {
 		report.Pkg = o.Mutants[0].Pkg
@@ -313,7 +327,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		// being executed.
 		if selectable(scope, m) {
 			samplable++
-			if o.keeps(m.ID) {
+			if o.keeps(m.ID) && (lines == nil || lines[m.ID]) {
 				kept++
 			}
 		}
@@ -330,7 +344,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			*r = Result{MutantID: m.ID, Status: Equivalent}
 		case !m.Viable:
 			*r = Result{MutantID: m.ID, Status: NotViable}
-		case !o.keeps(m.ID) && !m.Critical:
+		case (!o.keeps(m.ID) || (lines != nil && !lines[m.ID])) && !m.Critical:
 			*r = Result{MutantID: m.ID, Status: Skipped}
 		case len(reachers[m.ID]) == 0:
 			*r = Result{MutantID: m.ID, Status: NoCoverage}
@@ -343,6 +357,11 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			logger.Printf("%s %s (previous)", m.ID, r.Status)
 		default:
 			g.Go(func() error {
+				if o.TimeBudget > 0 && time.Since(start) > o.TimeBudget {
+					*r = Result{MutantID: m.ID, Status: Skipped}
+					overBudget.Add(1)
+					return nil
+				}
 				timeout := o.mutantTimeout(o.qualifyAll(infecters[m.ID]), durations, maxTimeout)
 				res, err := o.runMutant(gctx, m.ID, infecters[m.ID], timeout, ref, previous[m.ID].KilledBy)
 				if err != nil {
@@ -363,6 +382,10 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			r.Changed = changed[r.MutantID]
 			report.Results = append(report.Results, *r)
 		}
+	}
+	if n := overBudget.Load(); n > 0 {
+		report.OverBudget = int(n)
+		logger.Printf("%d mutants skipped: the run exceeded its time budget of %s", n, o.TimeBudget)
 	}
 	report.Warnings = o.warnings(names)
 	for _, w := range report.Warnings {

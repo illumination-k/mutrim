@@ -331,6 +331,9 @@ loading/analysis.
 - Critical code (`gen -critical` globs, `//mutrim:critical` doc comment, `Mutant.Critical`):
   a critical survivor (suspects included) is in `critical_survivors` and fails
   `Threshold.Check` whatever the bounds, unless accepted; a sample never drops one.
+- `run -per-line` keeps one mutant per source line (lowest `sampleHash` with the seed, among
+  the selectable ones), on top of `-sample`; `-time-budget` skips the mutants not started
+  once the run has taken that long (`over_budget`).
 - `report.json` `warnings`: a test starting a process with `os/exec` (schemata are not
   active there; from `analyzeTests`), and with `-in-diff` a changed `_test.go` of the package
   that is no test source of the run (`Diff.TestFiles`).
