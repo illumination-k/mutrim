@@ -1161,8 +1161,31 @@ func TestTest(t *testing.T) {
 	if !strings.Contains(stderr.String(), "(previous)") {
 		t.Errorf("second run copied nothing forward:\n%s", stderr.String())
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+	if uerr := json.Unmarshal(stdout.Bytes(), &out); uerr != nil {
 		t.Errorf("a failed threshold must still print the totals:\n%s", stdout.String())
+	}
+	if out.Regressions == nil || len(out.Regressions.Mutants) != 0 || out.Regressions.Compared == 0 {
+		t.Errorf("regressions against the first run = %+v, want compared and none lost", out.Regressions)
+	}
+
+	// Weakening the test loses the boundary kill while IsPositive is
+	// unchanged: -fail-on-regression fails the run after writing it.
+	weaker := "package a\n\nimport \"testing\"\n\nfunc TestIsPositive(t *testing.T) {\n\tif !IsPositive(1) {\n\t\tt.Fatal()\n\t}\n}\n"
+	if werr := os.WriteFile(filepath.Join(dir, "a", "a_test.go"), []byte(weaker), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	err = run(t.Context(), []string{"test", "-fail-on-regression", "./..."}, &stdout, &stderr)
+	if !errors.As(err, new(thresholdError)) || !strings.Contains(err.Error(), "survive with their function unchanged") {
+		t.Fatalf("weakened run: got %v, want a regression error\n%s", err, stderr.String())
+	}
+	out = testOutput{}
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if reg := out.Regressions; reg == nil || len(reg.Mutants) == 0 || reg.Mutants[0].Was != runner.Killed || len(reg.Mutants[0].Missing) != 0 {
+		t.Errorf("regressions = %+v, want the lost boundary kill, its killer still present", reg)
 	}
 }
 

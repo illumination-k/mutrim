@@ -381,6 +381,7 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	countSuspect := fs.Bool("count-suspect", false, "count SUSPECT_EQUIVALENT mutants (survivors whose tests reached the same sites as without them) as survivors in the score and the reports")
 	threshold := fs.Float64("threshold", 0, "fail after writing the report when the score is below this (0..1); 0 is off")
 	thresholdCovered := fs.Float64("threshold-covered", 0, "fail after writing the report when the score over the covered mutants (covered_score) is below this (0..1); 0 is off")
+	failOnRegression := fs.Bool("fail-on-regression", false, "fail after writing the report when a mutant -previous killed survives with its function unchanged (report.json regressions): the tests lost detection power, as after deleting a redundant test; without -previous there is nothing to compare and the run passes")
 	dir := fs.String("dir", "", "working directory for the test binary")
 	jobs := fs.Int("jobs", 0, "test processes run at once, while tracing and while running the mutants (default: GOMAXPROCS)")
 	var extra []runner.Binary
@@ -468,14 +469,34 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	if err := writeJSON(*out, stdout, rep); err != nil {
 		return err
 	}
-	if err := th.Check(rep); err != nil {
+	return gate(th, *failOnRegression, rep, stderr)
+}
+
+// gate checks a written report against the run's bounds: the thresholds,
+// and with failOnRegression the kills it lost against -previous.
+func gate(th runner.Threshold, failOnRegression bool, rep *runner.Report, stderr io.Writer) error {
+	errs := []error{th.Check(rep)}
+	if failOnRegression {
+		switch reg := rep.Regressions; {
+		case reg == nil:
+			_, _ = fmt.Fprintln(stderr, "mutrim: -fail-on-regression: no previous report, so no comparison was made")
+		case len(reg.Mutants) > 0:
+			ids := make([]string, len(reg.Mutants))
+			for i, m := range reg.Mutants {
+				ids[i] = m.MutantID
+			}
+			errs = append(errs, fmt.Errorf("%d of %d mutants the previous run killed survive with their function unchanged: %s", len(ids), reg.Compared, strings.Join(ids, ", ")))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
 		return thresholdError{err}
 	}
 	return nil
 }
 
-// thresholdError is a run that completed, report written, but whose score
-// is below `run -threshold` or `-threshold-covered`.
+// thresholdError is a run that completed, report written, but that fails
+// its gate: a score below `run -threshold` or `-threshold-covered`, or a
+// lost kill with `-fail-on-regression`.
 type thresholdError struct{ error }
 
 // minimizeOutput is the JSON of `mutrim minimize`.

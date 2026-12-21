@@ -2,6 +2,7 @@ package runner_test
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/illumination-k/mutrim/mutator"
@@ -101,5 +102,59 @@ func TestUncovered(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("uncovered[%d] = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+// CompareKills reports the kills a run lost on an unchanged function,
+// names the killers that are gone, and compares nothing else.
+func TestCompareKills(t *testing.T) {
+	prev := &runner.Report{Results: []runner.Result{
+		{MutantID: "lost", Status: runner.Killed, KilledBy: []string{"TestA", "TestGone"}, FuncHash: "f"},
+		{MutantID: "uncovered", Status: runner.Timeout, KilledBy: []string{"TestGone"}, FuncHash: "f"},
+		{MutantID: "suspect", Status: runner.Killed, KilledBy: []string{"TestA"}, FuncHash: "f"},
+		{MutantID: "kept", Status: runner.Killed, KilledBy: []string{"TestA"}, FuncHash: "f"},
+		{MutantID: "edited", Status: runner.Killed, KilledBy: []string{"TestA"}, FuncHash: "f"},
+		{MutantID: "unhashed", Status: runner.Killed, KilledBy: []string{"TestA"}},
+		{MutantID: "skipped", Status: runner.Killed, KilledBy: []string{"TestA"}, FuncHash: "f"},
+		{MutantID: "was-lived", Status: runner.Lived, FuncHash: "f"},
+	}}
+	cur := &runner.Report{
+		Tests: []runner.Test{{Name: "TestA"}},
+		Results: []runner.Result{
+			{MutantID: "lost", Status: runner.Lived, FuncHash: "f"},
+			{MutantID: "uncovered", Status: runner.NoCoverage, FuncHash: "f"},
+			{MutantID: "suspect", Status: runner.SuspectEquivalent, FuncHash: "f"},
+			{MutantID: "kept", Status: runner.Killed, FuncHash: "f"},
+			{MutantID: "edited", Status: runner.Lived, FuncHash: "g"},
+			{MutantID: "unhashed", Status: runner.Lived},
+			{MutantID: "skipped", Status: runner.Skipped, FuncHash: "f"},
+			{MutantID: "was-lived", Status: runner.Lived, FuncHash: "f"},
+			{MutantID: "new", Status: runner.Lived, FuncHash: "f"},
+		},
+	}
+	got := runner.CompareKills(prev, cur)
+	if got.Compared != 4 {
+		t.Errorf("compared = %d, want 4 (lost, uncovered, suspect, kept)", got.Compared)
+	}
+	want := []runner.Regression{
+		{MutantID: "lost", Was: runner.Killed, Now: runner.Lived, KilledBy: []string{"TestA", "TestGone"}, Missing: []string{"TestGone"}},
+		{MutantID: "uncovered", Was: runner.Timeout, Now: runner.NoCoverage, KilledBy: []string{"TestGone"}, Missing: []string{"TestGone"}},
+		{MutantID: "suspect", Was: runner.Killed, Now: runner.SuspectEquivalent, KilledBy: []string{"TestA"}},
+	}
+	if len(got.Mutants) != len(want) {
+		t.Fatalf("regressions = %+v, want %+v", got.Mutants, want)
+	}
+	for i, w := range want {
+		g := got.Mutants[i]
+		if g.MutantID != w.MutantID || g.Was != w.Was || g.Now != w.Now || !slices.Equal(g.KilledBy, w.KilledBy) || !slices.Equal(g.Missing, w.Missing) {
+			t.Errorf("regression %d = %+v, want %+v", i, g, w)
+		}
+	}
+	merged := runner.Merge(&runner.Report{Regressions: got}, &runner.Report{}, &runner.Report{Regressions: got})
+	if merged.Regressions == nil || merged.Regressions.Compared != 8 || len(merged.Regressions.Mutants) != 6 {
+		t.Errorf("merged regressions = %+v", merged.Regressions)
+	}
+	if runner.Merge(&runner.Report{}).Regressions != nil {
+		t.Error("a merge of reports without a comparison must have none")
 	}
 }

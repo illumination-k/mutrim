@@ -238,6 +238,74 @@ type Report struct {
 	Tests        []Test   `json:"tests"`
 	Results      []Result `json:"results"`
 	Totals       Totals   `json:"totals"`
+	// Regressions compares the run with Options.Previous; nil without
+	// one, so a missing comparison is never read as "nothing regressed".
+	Regressions *Regressions `json:"regressions,omitempty"`
+}
+
+// Regressions lists the mutants a previous run killed that this run no
+// longer does although their function is unchanged: the tests lost
+// detection power, typically because a test was deleted or weakened
+// (mutator's --include-test-changes). It checks a minimized suite.
+type Regressions struct {
+	// Compared counts the mutants the previous run killed whose function
+	// is unchanged (both results carry the same FuncHash) and that this
+	// run scored.
+	Compared int          `json:"compared"`
+	Mutants  []Regression `json:"mutants"`
+}
+
+// Regression is one mutant that lost its kill.
+type Regression struct {
+	MutantID string `json:"mutant_id"`
+	// Was is the previous status (KILLED or TIMEOUT), Now this run's.
+	Was Status `json:"was"`
+	Now Status `json:"now"`
+	// KilledBy are the previous killers, Missing those of them that are
+	// no row of this run any more (deleted or renamed).
+	KilledBy []string `json:"killed_by"`
+	Missing  []string `json:"missing,omitempty"`
+}
+
+// CompareKills returns the Regressions of cur against prev: every mutant
+// prev killed (KILLED or TIMEOUT) that cur scores as a survivor
+// (Report.Survived, NO_COVERAGE included) while both results carry the
+// same non-empty FuncHash. A changed function, or a mutant cur did not
+// score (SKIPPED, RUN_ERROR, ...), is no comparison.
+func CompareKills(prev, cur *Report) *Regressions {
+	was := map[string]Result{}
+	for _, r := range prev.Results {
+		if r.Status == Killed || r.Status == Timeout {
+			was[r.MutantID] = r
+		}
+	}
+	rows := map[string]bool{}
+	for _, t := range cur.Tests {
+		rows[t.Name] = true
+	}
+	out := &Regressions{Mutants: []Regression{}}
+	for _, r := range cur.Results {
+		p, ok := was[r.MutantID]
+		if !ok || r.FuncHash == "" || p.FuncHash != r.FuncHash {
+			continue
+		}
+		survived := cur.Survived(r.Status) || r.Status == SuspectEquivalent
+		if !survived && r.Status != Killed && r.Status != Timeout {
+			continue // not scored this time
+		}
+		out.Compared++
+		if !survived {
+			continue
+		}
+		reg := Regression{MutantID: r.MutantID, Was: p.Status, Now: r.Status, KilledBy: p.KilledBy}
+		for _, k := range p.KilledBy {
+			if !rows[k] {
+				reg.Missing = append(reg.Missing, k)
+			}
+		}
+		out.Mutants = append(out.Mutants, reg)
+	}
+	return out
 }
 
 // ReadReport loads a report written by an earlier run.
@@ -263,6 +331,13 @@ func Merge(reports ...*Report) *Report {
 	for _, r := range reports {
 		m.CountSuspect = m.CountSuspect || r.CountSuspect
 		m.Results = append(m.Results, r.Results...)
+		if r.Regressions != nil {
+			if m.Regressions == nil {
+				m.Regressions = &Regressions{Mutants: []Regression{}}
+			}
+			m.Regressions.Compared += r.Regressions.Compared
+			m.Regressions.Mutants = append(m.Regressions.Mutants, r.Regressions.Mutants...)
+		}
 	}
 	m.total()
 	m.Totals.Sampled = 1 // the driver runs no sample

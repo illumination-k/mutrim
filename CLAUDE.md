@@ -313,6 +313,10 @@ loading/analysis.
   and either only while the mutant's `func_hash` (its function printed without comments,
   `mutator.FuncHash`) is the one the result carries. Weekly full run corrects drift (a
   helper a test calls is not hashed).
+- With `-previous`, `report.json` carries `regressions` (`runner.CompareKills`): the mutants
+  the previous run killed that now survive on an unchanged `func_hash`, with the killers that
+  are gone, so deleting a redundant test can be checked; `-fail-on-regression` makes it a gate.
+  No previous report leaves it absent, never "nothing lost".
 - With `GOMUTANT_ID` unset, schemata source must behave identically to the original; keep a
   test that asserts this.
 - Several mutants can sit on one node (the two `assignop` mutants of `x += y`, every mutant

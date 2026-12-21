@@ -335,6 +335,12 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		}
 	}
 	report.total()
+	if o.Previous != nil {
+		report.Regressions = CompareKills(o.Previous, report)
+		if n := len(report.Regressions.Mutants); n > 0 {
+			logger.Printf("%d of %d mutants the previous run killed survive with their function unchanged; see regressions", n, report.Regressions.Compared)
+		}
+	}
 	if samplable > 0 {
 		report.Totals.Sampled = float64(kept) / float64(samplable)
 	}
