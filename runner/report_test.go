@@ -158,3 +158,31 @@ func TestCompareKills(t *testing.T) {
 		t.Error("a merge of reports without a comparison must have none")
 	}
 }
+
+// Removables lists the statement deletions tests run and never notice,
+// not the unreached ones, not the killed ones and no other rewrite.
+func TestRemovables(t *testing.T) {
+	ms := []mutator.Mutant{
+		{ID: "call", File: "a.go", Line: 9, Func: "F", Description: "call -> removed"},
+		{ID: "store", File: "a.go", Line: 3, Func: "F", Description: "store -> dropped"},
+		{ID: "branch", File: "a.go", Line: 5, Func: "F", Description: "if body -> empty"},
+		{ID: "unreached", File: "a.go", Line: 6, Func: "F", Description: "call -> removed"},
+		{ID: "killed", File: "a.go", Line: 7, Func: "F", Description: "call -> removed"},
+		{ID: "boundary", File: "a.go", Line: 8, Func: "F", Description: "< -> <="},
+	}
+	rep := &runner.Report{Results: []runner.Result{
+		{MutantID: "call", Status: runner.Lived},
+		{MutantID: "store", Status: runner.SuspectEquivalent},
+		{MutantID: "branch", Status: runner.Lived},
+		{MutantID: "unreached", Status: runner.NoCoverage},
+		{MutantID: "killed", Status: runner.Killed},
+		{MutantID: "boundary", Status: runner.Lived},
+	}}
+	var got []string
+	for _, r := range runner.Removables(ms, rep) {
+		got = append(got, r.MutantID)
+	}
+	if want := []string{"store", "branch", "call"}; !slices.Equal(got, want) {
+		t.Errorf("removable = %v, want %v", got, want)
+	}
+}

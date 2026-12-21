@@ -605,6 +605,9 @@ type minimizeOutput struct {
 	minimize.Result
 	Totals    minimizeTotals `json:"totals"`
 	WeakSpots []runner.Spot  `json:"weak_spots"`
+	// Removable lists the code tests run but whose deletion none notices
+	// (-mutants): a missing assertion, or code that is not needed.
+	Removable []runner.Removable `json:"removable"`
 	// Uncovered lists the functions with blocks no test reaches (-blocks).
 	Uncovered []runner.Gap `json:"uncovered"`
 	// Flaky lists the tests `run -confirm-baseline` found unreliable.
@@ -653,7 +656,7 @@ func runMinimize(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("minimize", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	out := fs.String("o", "", "write the result here instead of stdout")
-	mutantsPath := fs.String("mutants", "", "mutants.json of the reports; enables the weak_spots listing")
+	mutantsPath := fs.String("mutants", "", "mutants.json of the reports; enables the weak_spots and removable listings")
 	blocksPath := fs.String("blocks", "", "blocks.json of the reports (gen -blocks); enables the uncovered listing")
 	keep := fs.String("keep", `^TestRegression_`, "regexp of test names (TestX/case for a subtest, without the package) that are always kept")
 	tag := fs.String("tag", "mutrim:keep", "tests whose doc comment contains this are always kept, with their subtests (needs -srcs)")
@@ -753,6 +756,7 @@ func runMinimize(args []string, stdout, stderr io.Writer) error {
 		Result:    res,
 		Totals:    totals,
 		WeakSpots: []runner.Spot{},
+		Removable: []runner.Removable{},
 		Uncovered: []runner.Gap{},
 		Flaky:     slices.Sorted(maps.Keys(flaky)),
 		Excluded:  slices.Sorted(maps.Keys(failing)),
@@ -763,6 +767,7 @@ func runMinimize(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		result.WeakSpots = runner.WeakSpots(mutants, reports...)
+		result.Removable = runner.Removables(mutants, reports...)
 	}
 	if spots := observedWeakSpots(observed, kills, survived); len(spots) > 0 {
 		result.WeakSpots = append(result.WeakSpots, spots...)

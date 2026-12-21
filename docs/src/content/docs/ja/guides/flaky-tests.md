@@ -63,7 +63,10 @@ go run ./cmd/mutrim run -test-bin pkg.test -mutants mutants.json \
 (Harrold–Gupta–Soffa; Chen & Lau)、それらの要件のラベル (`unique`) が付く。したがってリストは上から
 「必ず保持」→「当面は保持」と読める。`redundant` は残りのテストを、それぞれを包含する選択済みテストと、
 その要件を共有する他のテストの数 (`shared_with`。1 なら削除 1 回で essential になる) とともに列挙し、
-`weak_spots` (`-mutants` 指定時) はミュータントが生き残る関数を列挙する。`-keep`
+`weak_spots` (`-mutants` 指定時) はミュータントが生き残る関数を、`removable` (`-mutants` 指定時) は
+テストが実行するのに削除してもどのテストも気づかない文 (呼び出しの削除、代入の破棄、分岐を空にする
+もので `LIVED` か `SUSPECT_EQUIVALENT` のもの) を列挙する。それぞれ、アサーションの欠落か、不要な
+コードである。`-keep`
 (デフォルト `^TestRegression_`) に一致するテスト、または doc コメントで `//mutrim:keep` タグが
 付いたテスト (`-srcs` は走査する `_test.go` ファイルまたはディレクトリを指定する) は常に保持される。
 `-keep` はサブテスト行の完全な `TestX/case` 名を見て、親のタグはそのすべてのサブテストを保持する。

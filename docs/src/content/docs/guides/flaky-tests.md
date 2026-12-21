@@ -63,7 +63,10 @@ other test in the whole suite does is `essential` (Harrold–Gupta–Soffa; Chen
 with the labels of those requirements (`unique`), so the list reads top-down as must keep →
 keep for now. `redundant` the rest with the selected tests that subsume each of them and how
 many other tests share its requirements (`shared_with`; one is a single deletion away from
-essential), and `weak_spots` (with `-mutants`) the functions whose mutants survive. Tests
+essential), `weak_spots` (with `-mutants`) the functions whose mutants survive, and
+`removable` (with `-mutants`) the statements tests run but whose deletion none notices (a
+call removed, a store dropped, a branch emptied: `LIVED` or `SUSPECT_EQUIVALENT`), each a
+missing assertion or code that is not needed. Tests
 matching `-keep` (default `^TestRegression_`) or tagged `//mutrim:keep` in their doc comment
 (`-srcs` names the `_test.go` files or directories to scan) are always kept; `-keep` sees the
 full `TestX/case` name of a subtest row, and a tag on the parent keeps every one of its

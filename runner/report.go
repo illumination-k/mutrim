@@ -628,6 +628,49 @@ func WeakSpots(mutants []mutator.Mutant, reports ...*Report) []Spot {
 	return out
 }
 
+// Removable is code a test runs but whose removal no test notices: a
+// statement-deletion mutant (a call removed, a store dropped, a branch
+// emptied, a panic, defer or send removed) that is LIVED or
+// SUSPECT_EQUIVALENT. Either an assertion is missing or the code is not
+// needed; mutrim cannot tell which (mutator's "possibly unneeded code").
+type Removable struct {
+	MutantID    string `json:"mutant_id"`
+	Func        string `json:"func"`
+	File        string `json:"file"`
+	Line        int    `json:"line"`
+	Description string `json:"description"`
+	Status      Status `json:"status"`
+}
+
+// Removables lists the Removable code of reports, by file and line.
+// NO_COVERAGE is not removable code: no test runs it at all.
+func Removables(mutants []mutator.Mutant, reports ...*Report) []Removable {
+	status := map[string]Status{}
+	for _, r := range reports {
+		for _, res := range r.Results {
+			status[res.MutantID] = res.Status
+		}
+	}
+	out := []Removable{}
+	for _, m := range mutants {
+		s := status[m.ID]
+		if (s != Lived && s != SuspectEquivalent) || !deletes(m.Description) {
+			continue
+		}
+		out = append(out, Removable{MutantID: m.ID, Func: m.Func, File: m.File, Line: m.Line, Description: m.Description, Status: s})
+	}
+	slices.SortFunc(out, func(a, b Removable) int {
+		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.MutantID, b.MutantID))
+	})
+	return out
+}
+
+// deletes reports whether a mutant's rewrite deletes code rather than
+// changing it.
+func deletes(description string) bool {
+	return strings.HasSuffix(description, "-> removed") || strings.HasSuffix(description, "-> dropped") || strings.HasSuffix(description, "-> empty")
+}
+
 // SortSpots orders weak spots most survivors first.
 func SortSpots(spots []Spot) {
 	slices.SortFunc(spots, func(a, b Spot) int {
