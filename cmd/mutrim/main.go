@@ -121,6 +121,11 @@ commands:
             killing test or judges the mutant equivalent, with the step its
             tests miss (gap) and a hint; its proposed mutants go back in
             through gen -extra
+  select-tests
+            from report.json files and a unified diff, list the tests the
+            diff can break (those reaching its added lines, and the new or
+            rewritten ones) as a go test -run pattern, for a CI job with
+            no time to run every test
   accept    record survivors to keep out of the score (equivalent,
             intended) in an accept file committed with the code, which
             run -accept and test read
@@ -157,6 +162,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runExportSurvivors(args[1:], stdout, stderr)
 	case "accept":
 		return runAccept(args[1:], stderr)
+	case "select-tests":
+		return runSelectTests(args[1:], stdout, stderr)
 	case "test":
 		return runTest(ctx, args[1:], stdout, stderr)
 	case "bazel-test":
@@ -534,6 +541,55 @@ func gate(th runner.Threshold, failOnRegression bool, rep *runner.Report, stderr
 		return thresholdError{err}
 	}
 	return nil
+}
+
+// runSelectTests is `mutrim select-tests`: the tests a diff can break,
+// from the traces of earlier reports (runner.SelectTests).
+func runSelectTests(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("select-tests", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	mutantsPath := fs.String("mutants", "", "mutants.json of the reports (required)")
+	blocksPath := fs.String("blocks", "", "blocks.json of the reports (gen -blocks): an added line without a mutant maps to the innermost block holding it; without it such a line is unmapped")
+	inDiff := fs.String("in-diff", "", "unified diff (`git diff --merge-base main > pr.diff`) (required)")
+	testSrcs := fs.String("test-srcs", "", "comma-separated _test.go files of the package as they are now; a test whose hash differs from the report's, or that it lacks, is selected")
+	out := fs.String("o", "", "write the selection here instead of stdout")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *mutantsPath == "" || *inDiff == "" || fs.NArg() == 0 {
+		return errors.New("select-tests: -mutants, -in-diff and report.json files are required")
+	}
+	var mutants []mutator.Mutant
+	if err := readJSON(*mutantsPath, &mutants); err != nil {
+		return err
+	}
+	var blocks []mutator.Block
+	if *blocksPath != "" {
+		if err := readJSON(*blocksPath, &blocks); err != nil {
+			return err
+		}
+	}
+	diff, err := runner.ReadDiff(*inDiff)
+	if err != nil {
+		return err
+	}
+	reports := make([]*runner.Report, fs.NArg())
+	for i, path := range fs.Args() {
+		if reports[i], err = runner.ReadReport(path); err != nil {
+			return err
+		}
+	}
+	var hashes map[string]string
+	if *testSrcs != "" {
+		if hashes, err = runner.HashTests(strings.Split(*testSrcs, ",")); err != nil {
+			return err
+		}
+	}
+	sel := runner.SelectTests(diff, mutants, blocks, reports, hashes)
+	if len(sel.Unmapped) > 0 {
+		_, _ = fmt.Fprintf(stderr, "mutrim: select-tests: %d added lines map to no mutant or block (%s, ...): run every test to be safe\n", len(sel.Unmapped), sel.Unmapped[0])
+	}
+	return writeJSON(*out, stdout, sel)
 }
 
 // readAccepts reads an accept file; an empty path reads nothing, and with

@@ -3,6 +3,7 @@ package runner_test
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/illumination-k/mutrim/mutator"
@@ -185,5 +186,43 @@ func TestRemovables(t *testing.T) {
 	}
 	if want := []string{"store", "branch", "call"}; !slices.Equal(got, want) {
 		t.Errorf("removable = %v, want %v", got, want)
+	}
+}
+
+// SelectTests picks the rows reaching a mutant or the innermost block of
+// an added line, and the new or rewritten tests; a line nothing covers is
+// unmapped.
+func TestSelectTests(t *testing.T) {
+	diff, err := runner.ParseDiff(strings.NewReader("+++ b/p/a.go\n@@ -1,0 +3,1 @@\n+x\n@@ -1,0 +7,1 @@\n+y\n@@ -1,0 +20,1 @@\n+z\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := []mutator.Mutant{{ID: "m3", File: "/repo/p/a.go", Line: 3, EndLine: 3}, {ID: "m9", File: "/repo/p/a.go", Line: 9}}
+	blocks := []mutator.Block{
+		{ID: "outer", File: "/repo/p/a.go", Line: 2, EndLine: 12},
+		{ID: "inner", File: "/repo/p/a.go", Line: 6, EndLine: 8},
+	}
+	rep := &runner.Report{Tests: []runner.Test{
+		{Name: "TestSite", Hash: "s", Sites: []string{"m3"}},
+		{Name: "TestInner/case", Parent: "TestInner", Hash: "i", Blocks: []string{"inner"}},
+		{Name: "TestOuterOnly", Hash: "o", Blocks: []string{"outer"}},
+		{Name: "TestOther", Hash: "x", Sites: []string{"m9"}},
+		{Name: "TestRewritten", Hash: "old"},
+		{Name: "example.com/q.TestDown", Pkg: "example.com/q", Sites: []string{"m3"}},
+	}}
+	hashes := map[string]string{"TestSite": "s", "TestInner": "i", "TestOuterOnly": "o", "TestOther": "x", "TestRewritten": "new", "TestNew": "n", "helper": "h"}
+	sel := runner.SelectTests(diff, ms, blocks, []*runner.Report{rep}, hashes)
+	// Line 3 lies in the outer block alone, line 7 in the inner one.
+	if want := []string{"TestInner/case", "TestNew", "TestOuterOnly", "TestRewritten", "TestSite", "example.com/q.TestDown"}; !slices.Equal(sel.Tests, want) {
+		t.Errorf("tests = %v, want %v", sel.Tests, want)
+	}
+	if want := `^(TestInner|TestNew|TestOuterOnly|TestRewritten|TestSite)$`; sel.Run != want {
+		t.Errorf("run = %q, want %q", sel.Run, want)
+	}
+	if !slices.Equal(sel.Changed, []string{"TestNew", "TestRewritten"}) || !slices.Equal(sel.Unmapped, []string{"p/a.go:20"}) {
+		t.Errorf("changed = %v, unmapped = %v", sel.Changed, sel.Unmapped)
+	}
+	if none := runner.SelectTests(diff, ms, nil, []*runner.Report{rep}, nil); !slices.Equal(none.Unmapped, []string{"p/a.go:7", "p/a.go:20"}) {
+		t.Errorf("without blocks, unmapped = %v", none.Unmapped)
 	}
 }

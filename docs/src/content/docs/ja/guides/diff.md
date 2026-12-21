@@ -43,3 +43,21 @@ bazel test --test_env=MUTRIM_IN_DIFF="$PWD/pr.diff" --test_arg=-diff-expand=fals
 対して実行されなかったテストである。たいていは BUILD ターゲットが書き忘れたファイルである。
 `report.json` はそれを `warnings` に列挙し、実行のログにも出す。`-test-srcs` がなければ何も
 チェックしない。
+
+## 差分が壊しうるテストの選択
+
+以前の実行のトレースからは、何も変異させずに、変更が壊しうるテストも分かる。`mutrim
+select-tests` はレポート、`mutants.json`、`blocks.json`、差分を読み、追加された行のミュータント、
+またはその行を含む最も内側のブロックに到達する行を列挙する。`-test-srcs` を指定すると、ソースが
+変わったテストやレポートにないテスト (トレースされたことがない) も加える。`run` はパッケージ自身の
+トップレベルのテストに対する `-test.run` パターンである:
+
+```bash
+mutrim select-tests -mutants mutants.json -blocks blocks.json -in-diff pr.diff \
+  -test-srcs "$(ls ./calc/*_test.go | paste -sd,)" report.json > selection.json
+go test ./calc -run "$(jq -r .run selection.json)"
+```
+
+パッケージレベルの宣言のように、どのミュータントにもブロックにも含まれない追加行は `unmapped`
+に列挙される。テストは到達する何かを通じてそれに依存しうるので、その場合はすべてのテストを実行する。
+選択はレポートと同じだけしか新しくないので、定期的なフル実行でレポートを更新する。

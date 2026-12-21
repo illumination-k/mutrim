@@ -43,3 +43,21 @@ A test file the diff changes in the package's directory that is not among the ru
 sources (`-test-srcs`, the `srcs` and `extra_tests` of `mutation_test`) is a test that ran
 against no mutant, usually a file a BUILD target forgot: `report.json` lists it under
 `warnings`, and the run logs it. Without `-test-srcs` nothing is checked.
+
+## Selecting the tests a diff can break
+
+The traces of an earlier run also say which tests a change can break, without mutating
+anything: `mutrim select-tests` reads the reports, `mutants.json`, `blocks.json` and a diff,
+and lists the rows that reach a mutant on an added line or the innermost block holding one,
+plus, with `-test-srcs`, the tests whose source changed or that the reports lack (they were
+never traced). `run` is a `-test.run` pattern over the package's own top-level tests:
+
+```bash
+mutrim select-tests -mutants mutants.json -blocks blocks.json -in-diff pr.diff \
+  -test-srcs "$(ls ./calc/*_test.go | paste -sd,)" report.json > selection.json
+go test ./calc -run "$(jq -r .run selection.json)"
+```
+
+An added line no mutant or block covers, such as a package-level declaration, is listed in
+`unmapped`, and a test may depend on it through anything it reaches: run every test then.
+The selection is only as fresh as the reports, so refresh them with the periodic full run.

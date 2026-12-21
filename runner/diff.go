@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"os"
 	"path"
@@ -33,6 +34,25 @@ type Diff struct {
 	// tests holds the _test.go files the diff changes, which hold no
 	// mutant but should be among the run's tests (TestFiles).
 	tests map[string]bool
+}
+
+// Lines yields every line the diff adds to a non-test Go file, by file
+// (sorted) and line.
+func (d *Diff) Lines() iter.Seq2[string, int] {
+	return func(yield func(string, int) bool) {
+		if d == nil {
+			return
+		}
+		for _, f := range slices.Sorted(maps.Keys(d.files)) {
+			for _, r := range d.files[f] {
+				for line := r.start; line <= r.end; line++ {
+					if !yield(f, line) {
+						return
+					}
+				}
+			}
+		}
+	}
 }
 
 // TestFiles lists the _test.go files the diff adds lines to, sorted.

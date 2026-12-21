@@ -335,6 +335,10 @@ loading/analysis.
 - `run -per-line` keeps one mutant per source line (lowest `sampleHash` with the seed, among
   the selectable ones), on top of `-sample`; `-time-budget` skips the mutants not started
   once the run has taken that long (`over_budget`).
+- `mutrim select-tests` (`runner.SelectTests`): from reports, mutants, blocks and a diff,
+  the rows reaching a mutant on an added line or the innermost block holding one, plus the
+  tests whose hash changed or are new, as a `-test.run` pattern; uncovered added lines are
+  `unmapped`.
 - `report.json` `warnings`: a test starting a process with `os/exec` (schemata are not
   active there; from `analyzeTests`), and with `-in-diff` a changed `_test.go` of the package
   that is no test source of the run (`Diff.TestFiles`).
