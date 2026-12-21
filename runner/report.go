@@ -55,6 +55,11 @@ const (
 	// which predicts an equivalent mutant (Schuler & Zeller, STVR 2013).
 	// It counts towards no score unless Report.CountSuspect.
 	SuspectEquivalent Status = "SUSPECT_EQUIVALENT"
+	// Accepted means the run's verdict was a survivor (Result.Verdict) and
+	// an accept file (Options.Accepted) records the mutant as one to keep,
+	// usually equivalent: it counts towards no score, the weak spots or
+	// the threshold, and minimize ignores it like an equivalent mutant.
+	Accepted Status = "ACCEPTED"
 )
 
 // Executed reports whether the status came from running the tests, and
@@ -131,6 +136,11 @@ type Result struct {
 	// KilledBy lists the rows that failed, or on a timeout the ones that
 	// never finished, and whose failure Options.ConfirmKills reproduced.
 	KilledBy []string `json:"killed_by,omitempty"`
+	// Verdict is the status the run observed for an ACCEPTED mutant
+	// (LIVED, NO_COVERAGE or SUSPECT_EQUIVALENT); Reason is the accept
+	// file's reason.
+	Verdict Status `json:"verdict,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 	// Partial says the run stopped at the first kill (Options.FirstKill)
 	// before every row that reaches the mutant ran: KilledBy is a subset
 	// of its killers, so the result is no full row of the kill matrix.
@@ -185,6 +195,8 @@ type Totals struct {
 	// SuspectEquivalent counts the survivors whose trace the mutant left
 	// unchanged; see SuspectEquivalent.
 	SuspectEquivalent int `json:"suspect_equivalent"`
+	// Accepted counts the survivors the accept file keeps out of the score.
+	Accepted int `json:"accepted"`
 	// Suspicious counts the mutants with at least one unconfirmed kill
 	// (Result.SuspiciousBy). It overlaps the statuses above rather than
 	// partitioning them, and says how much of the run is flaky.
@@ -245,6 +257,71 @@ type Report struct {
 	// Regressions compares the run with Options.Previous; nil without
 	// one, so a missing comparison is never read as "nothing regressed".
 	Regressions *Regressions `json:"regressions,omitempty"`
+	// StaleAccepts lists the accept file's entries that no longer apply.
+	StaleAccepts []StaleAccept `json:"stale_accepts,omitempty"`
+}
+
+// Accept is an entry of an accept file (`mutrim accept`, committed with
+// the code): a surviving mutant to keep out of the score, by its stable
+// ID, and why (it is equivalent, the behavior is intended, ...).
+type Accept struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
+}
+
+// StaleAccept is an Accept that no longer applies: the mutant is now
+// killed (Why "killed"), it no longer compiles ("not_viable"), a filter,
+// directive or static rule already excludes it ("excluded"), or no mutant
+// has its ID any more ("missing", the code changed).
+type StaleAccept struct {
+	Accept
+	Why string `json:"why"`
+}
+
+// accept applies the accept file to the run's results: an accepted
+// survivor becomes ACCEPTED with its verdict kept, and an accepted mutant
+// that is no survivor is a StaleAccept. A previous ACCEPTED result was
+// turned back into its verdict before (unaccept), so an entry removed from
+// the file scores the mutant again.
+func (r *Report) accept(accepted []Accept, mutants []mutator.Mutant) {
+	known := map[string]bool{}
+	for _, m := range mutants {
+		known[m.ID] = true
+	}
+	byID := map[string]int{}
+	for i := range r.Results {
+		byID[r.Results[i].MutantID] = i
+	}
+	for _, a := range accepted {
+		i, ran := byID[a.ID]
+		switch {
+		case !known[a.ID]:
+			r.StaleAccepts = append(r.StaleAccepts, StaleAccept{a, "missing"})
+		case !ran:
+			// Another shard's mutant.
+		default:
+			res := &r.Results[i]
+			switch res.Status {
+			case Lived, NoCoverage, SuspectEquivalent:
+				res.Verdict, res.Status, res.Reason = res.Status, Accepted, a.Reason
+			case Killed, Timeout:
+				r.StaleAccepts = append(r.StaleAccepts, StaleAccept{a, "killed"})
+			case NotViable:
+				r.StaleAccepts = append(r.StaleAccepts, StaleAccept{a, "not_viable"})
+			case Ignored, Equivalent:
+				r.StaleAccepts = append(r.StaleAccepts, StaleAccept{a, "excluded"})
+			}
+		}
+	}
+}
+
+// unaccept turns an ACCEPTED result back into the verdict it was
+// observed with, which is what a later run reuses or re-accepts.
+func unaccept(res Result) Result {
+	if res.Status == Accepted {
+		res.Status, res.Verdict, res.Reason = res.Verdict, "", ""
+	}
+	return res
 }
 
 // Regressions lists the mutants a previous run killed that this run no
@@ -335,6 +412,7 @@ func Merge(reports ...*Report) *Report {
 	for _, r := range reports {
 		m.CountSuspect = m.CountSuspect || r.CountSuspect
 		m.Results = append(m.Results, r.Results...)
+		m.StaleAccepts = append(m.StaleAccepts, r.StaleAccepts...)
 		if r.Regressions != nil {
 			if m.Regressions == nil {
 				m.Regressions = &Regressions{Mutants: []Regression{}}
@@ -390,6 +468,8 @@ func (r *Report) total() {
 			t.Equivalent++
 		case SuspectEquivalent:
 			t.SuspectEquivalent++
+		case Accepted:
+			t.Accepted++
 		}
 	}
 	if t.Skipped > 0 || diff.ChangedLines.Mutants > 0 {

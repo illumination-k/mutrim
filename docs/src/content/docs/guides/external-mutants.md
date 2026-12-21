@@ -72,3 +72,29 @@ source of its function, and the tests that reach it (from the trace) with their 
 what a loop needs to write a killing test (Foster et al., FSE 2025: 73% of such generated
 tests were accepted at Meta) or to judge the mutant equivalent (Tian et al., ISSTA 2024).
 `-srcs` names the files or directories holding the sources and their `_test.go` files.
+
+Each entry also says which step of a fault's detection its tests miss (`gap`, after RIPR) and
+gives a `hint` for the test that would kill it: `not_reached` (no test runs the code),
+`not_infected` (tests run it, but none makes the mutant compute another value: a boundary
+input is missing; each such test is marked `uninfected`), `not_detected` (the value changes
+but nothing asserts on it) and `suspect_equivalent` (judge it equivalent or find the input
+that tells it apart).
+
+A loop re-checks one survivor in seconds with `run -only <id>` (`mutrim test -only <id>`):
+that mutant runs whatever `-previous` says, every other result is copied from `-previous`,
+and only the tests that are new, rewritten or reach it are traced again, so the report stays
+whole and can be the next run's `-previous`.
+
+An equivalent or intended survivor goes into an accept file instead of a test: `mutrim accept
+-reason "..." <id>` adds it to `mutrim.accepted.json` (`-file` names another, `-remove` takes
+it out), which is committed with the code. `run -accept <file>` (`mutrim test` reads
+`mutrim.accepted.json` when it exists) reports an accepted survivor `ACCEPTED`, with the
+status it observed in `verdict` and the file's `reason`; it counts towards no score
+(`totals.accepted`), no weak spot and no threshold. An accepted mutant still runs, and an
+entry that no longer applies is listed in `stale_accepts`: `killed` (a test kills it now),
+`not_viable`, `excluded` (a filter, directive or static rule already leaves it out) or
+`missing` (no mutant has the ID any more: the code changed). Mutant IDs are content hashes,
+so an entry survives a move of the code but not an edit of the mutated site.
+
+`skills/mutrim-kill-survivors/SKILL.md` is a Claude Code skill for that loop: export, act on
+the gap, re-check with `-only`, accept what is equivalent.

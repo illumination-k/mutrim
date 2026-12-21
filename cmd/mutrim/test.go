@@ -41,6 +41,8 @@ type testOutput struct {
 	// Regressions joins the packages' comparisons with their previous
 	// report; nil when no package had one.
 	Regressions *runner.Regressions `json:"regressions,omitempty"`
+	// StaleAccepts lists the accept file's entries that no longer apply.
+	StaleAccepts []runner.StaleAccept `json:"stale_accepts,omitempty"`
 }
 
 // testPackage is one package of a `mutrim test` run.
@@ -56,6 +58,21 @@ type testUnit struct {
 	dir      string // its output directory
 	mutants  []mutator.Mutant
 	testSrcs []string
+}
+
+// accepts are the entries of the accept file for u's mutants.
+func (u *testUnit) accepts(all []runner.Accept) []runner.Accept {
+	ids := map[string]bool{}
+	for _, m := range u.mutants {
+		ids[m.ID] = true
+	}
+	var out []runner.Accept
+	for _, a := range all {
+		if ids[a.ID] {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // runTest is `mutrim test`, the one-shot driver for go test users: per
@@ -77,6 +94,8 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	parallel := fs.Int("p", runtime.GOMAXPROCS(0), "packages built and run at once")
 	jobs := fs.Int("jobs", 0, "test processes per package run at once (default: GOMAXPROCS / -p)")
 	matrix := fs.String("matrix", "full", matrixUsage)
+	acceptPath := fs.String("accept", "mutrim.accepted.json", "accept file (mutrim accept), read when it exists: its survivors are ACCEPTED, out of every score")
+	only := fs.String("only", "", "comma-separated mutant IDs to re-check, as run -only, in whichever package has them")
 	weak := fs.Bool("weak", true, "skip the tests that reach a mutant's site without infecting it (see run -weak)")
 	skipFailing := fs.Bool("skip-failing", false, "run the mutants without the tests that fail on their own instead of stopping (see run -skip-failing)")
 	doMinimize := fs.Bool("minimize", false, "also write <out>/minimize.json over every package")
@@ -101,6 +120,14 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	firstKill, err := parseMatrix(*matrix)
 	if err != nil {
 		return fmt.Errorf("test: %w", err)
+	}
+	accepts, err := readAccepts(*acceptPath, true)
+	if err != nil {
+		return err
+	}
+	var onlyIDs []string
+	if *only != "" {
+		onlyIDs = strings.Split(*only, ",")
 	}
 	// The runner starts the test binaries from their package directories.
 	if *out, err = filepath.Abs(*out); err != nil {
@@ -141,6 +168,20 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if len(units) == 0 {
 		return errors.New("test: no package with tests")
 	}
+	// Each package gets the accept entries of its own mutants; an entry no
+	// package has is stale here, once.
+	known := map[string]bool{}
+	for _, u := range units {
+		for _, m := range u.mutants {
+			known[m.ID] = true
+		}
+	}
+	var missing []runner.StaleAccept
+	for _, a := range accepts {
+		if !known[a.ID] {
+			missing = append(missing, runner.StaleAccept{Accept: a, Why: "missing"})
+		}
+	}
 	p := max(1, min(*parallel, len(units)))
 	if *jobs == 0 {
 		*jobs = max(1, runtime.GOMAXPROCS(0)/p)
@@ -154,6 +195,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		g.Go(func() error {
 			opts := runner.Options{
 				Mutants: u.mutants, Dir: u.pkg.Dir, TestSrcs: u.testSrcs, InDiff: diff, DiffExpand: true,
+				Accepted: u.accepts(accepts), Only: onlyIDs,
 				TimeoutConst: 2 * time.Second, SkipFailing: *skipFailing, NoWeak: !*weak, FirstKill: firstKill, Jobs: *jobs, Log: log,
 			}
 			var err error
@@ -177,7 +219,8 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 	merged := runner.Merge(reports...)
-	result := testOutput{Packages: make([]testPackage, len(units)), Totals: merged.Totals, Regressions: merged.Regressions}
+	merged.StaleAccepts = append(merged.StaleAccepts, missing...)
+	result := testOutput{Packages: make([]testPackage, len(units)), Totals: merged.Totals, Regressions: merged.Regressions, StaleAccepts: merged.StaleAccepts}
 	for i, u := range units {
 		result.Packages[i] = testPackage{Pkg: u.pkg.PkgPath, Report: filepath.Join(u.dir, "report.json"), Totals: reports[i].Totals}
 	}

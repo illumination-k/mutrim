@@ -81,7 +81,12 @@ commands:
             -sample runs a fraction of the mutants, the same ones in
             every shard and incremental run with the same -seed;
             -threshold / -threshold-covered fail the run, after writing
-            the report, when its score is below them
+            the report, when its score is below them; a test that reaches
+            a mutant without infecting it is skipped (-weak=false runs
+            it); -matrix=first stops each mutant at its first kill;
+            -previous also lists the kills lost on unchanged functions,
+            which -fail-on-regression fails on; -only re-checks some
+            mutants; -accept keeps a file's survivors out of the score
   minimize  from report.json files (the shards of a package, or several
             packages) and observations files (import), list the tests a
             greedy set cover over the sites, blocks and kills finds
@@ -99,8 +104,12 @@ commands:
             from report.json files, list each mutant no test killed with
             its diff, the source of its function and of the tests reaching
             it: the input of an external loop (an LLM) that writes a
-            killing test or judges the mutant equivalent; its proposed
-            mutants go back in through gen -extra
+            killing test or judges the mutant equivalent, with the step its
+            tests miss (gap) and a hint; its proposed mutants go back in
+            through gen -extra
+  accept    record survivors to keep out of the score (equivalent,
+            intended) in an accept file committed with the code, which
+            run -accept and test read
   bazel-test
             the test executable of the mutation_test macro: run, then
             minimize and report into TEST_UNDECLARED_OUTPUTS_DIR, with
@@ -132,6 +141,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runReport(args[1:], stdout, stderr)
 	case "export-survivors":
 		return runExportSurvivors(args[1:], stdout, stderr)
+	case "accept":
+		return runAccept(args[1:], stderr)
 	case "test":
 		return runTest(ctx, args[1:], stdout, stderr)
 	case "bazel-test":
@@ -378,6 +389,8 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	confirmBaseline := fs.Int("confirm-baseline", 1, "run each test this many times while tracing; one that fails in some runs and passes in others is marked flaky, and its failures are never kills")
 	skipFailing := fs.Bool("skip-failing", false, "record a test that fails without a mutant as \"status\": \"failing\" and run the mutants without it, instead of failing the run; the run fails only when no test passes")
 	matrix := fs.String("matrix", "full", matrixUsage)
+	acceptPath := fs.String("accept", "", "accept file (mutrim accept): a survivor it lists is ACCEPTED, out of every score, and an entry that no longer applies is listed in stale_accepts")
+	only := fs.String("only", "", "comma-separated mutant IDs to re-check, for a loop writing a killing test (export-survivors): they run whatever -previous says, every other result is copied from -previous (SKIPPED without one), and only the tests that are new, rewritten or reach them are traced again")
 	weak := fs.Bool("weak", true, "skip a test for a mutant whose site it reaches but never infects (the mutant computes the same value there), and report a mutant no reaching test infects LIVED with not_infected, unexecuted; -weak=false runs every reaching test")
 	countSuspect := fs.Bool("count-suspect", false, "count SUSPECT_EQUIVALENT mutants (survivors whose tests reached the same sites as without them) as survivors in the score and the reports")
 	threshold := fs.Float64("threshold", 0, "fail after writing the report when the score is below this (0..1); 0 is off")
@@ -441,6 +454,12 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	if *tests != "" {
 		opts.Tests = strings.Split(*tests, ",")
 	}
+	if *only != "" {
+		opts.Only = strings.Split(*only, ",")
+	}
+	if opts.Accepted, err = readAccepts(*acceptPath, false); err != nil {
+		return err
+	}
 	if *testSrcs != "" {
 		opts.TestSrcs = strings.Split(*testSrcs, ",")
 	}
@@ -494,6 +513,53 @@ func gate(th runner.Threshold, failOnRegression bool, rep *runner.Report, stderr
 		return thresholdError{err}
 	}
 	return nil
+}
+
+// readAccepts reads an accept file; an empty path reads nothing, and with
+// optional a missing file is no error (the test driver's default path).
+func readAccepts(path string, optional bool) ([]runner.Accept, error) {
+	if path == "" {
+		return nil, nil
+	}
+	var accepts []runner.Accept
+	if err := readJSON(path, &accepts); err != nil {
+		if optional && errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return accepts, nil
+}
+
+// runAccept is `mutrim accept`: it adds a mutant to an accept file, or
+// with -remove takes it out, keeping the file sorted by ID.
+func runAccept(args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("accept", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	file := fs.String("file", "mutrim.accepted.json", "accept file to update (created if missing); commit it with the code")
+	reason := fs.String("reason", "", "why the mutant is kept, e.g. \"equivalent: x is never negative\" (required unless -remove)")
+	remove := fs.Bool("remove", false, "take the IDs out of the file instead")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 || (!*remove && strings.TrimSpace(*reason) == "") {
+		return errors.New("accept: give mutant IDs, and a -reason unless -remove")
+	}
+	accepts, err := readAccepts(*file, true)
+	if err != nil {
+		return err
+	}
+	for _, id := range fs.Args() {
+		accepts = slices.DeleteFunc(accepts, func(a runner.Accept) bool { return a.ID == id })
+		if !*remove {
+			accepts = append(accepts, runner.Accept{ID: id, Reason: *reason})
+		}
+	}
+	slices.SortFunc(accepts, func(a, b runner.Accept) int { return strings.Compare(a.ID, b.ID) })
+	if accepts == nil {
+		accepts = []runner.Accept{}
+	}
+	return writeJSON(*file, nil, accepts)
 }
 
 // matrixUsage documents `run -matrix` and `test -matrix`.

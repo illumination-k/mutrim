@@ -121,7 +121,7 @@ func status(r *runner.Report, s runner.Status) Status {
 		return NoCoverage
 	case s == runner.RunError:
 		return RuntimeError
-	case s == runner.Ignored, s == runner.Skipped, s == runner.Equivalent, s == runner.SuspectEquivalent:
+	case s == runner.Ignored, s == runner.Skipped, s == runner.Equivalent, s == runner.SuspectEquivalent, s == runner.Accepted:
 		return Ignored
 	default:
 		return CompileError
@@ -217,6 +217,8 @@ func toMutant(m mutator.Mutant, res runner.Result, st Status, coveredBy []string
 		out.StatusReason = "equivalent: " + m.Equivalent
 	case res.Status == runner.SuspectEquivalent:
 		out.StatusReason = "suspect equivalent: no test failed and the tests reached the same sites"
+	case res.Status == runner.Accepted:
+		out.StatusReason = "accepted: " + res.Reason
 	}
 	return out
 }
@@ -265,18 +267,19 @@ func Survivors(mutants []mutator.Mutant, reports []*runner.Report) []Survivor {
 // survivors is Survivors with the statuses that count as survived in a
 // report decided by survived.
 func survivors(mutants []mutator.Mutant, reports []*runner.Report, survived func(*runner.Report, runner.Status) bool) []Survivor {
-	results := map[string]runner.Status{}
+	results := map[string]runner.Result{}
 	kept := map[string]bool{}
 	for _, r := range reports {
 		for _, res := range r.Results {
-			results[res.MutantID] = res.Status
+			results[res.MutantID] = res
 			kept[res.MutantID] = survived(r, res.Status)
 		}
 	}
 	out := []Survivor{}
 	for _, m := range mutants {
 		if kept[m.ID] {
-			out = append(out, Survivor{Mutant: m, Status: results[m.ID]})
+			res := results[m.ID]
+			out = append(out, Survivor{Mutant: m, Status: res.Status, NotInfected: res.NotInfected})
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Survivor) int {
@@ -289,4 +292,7 @@ func survivors(mutants []mutator.Mutant, reports []*runner.Report, survived func
 type Survivor struct {
 	mutator.Mutant
 	Status runner.Status
+	// NotInfected is Result.NotInfected: no reaching test made the mutant
+	// compute another value.
+	NotInfected bool
 }

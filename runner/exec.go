@@ -28,10 +28,10 @@ import (
 // some runs but not all. A row that fails every run is an error, like a
 // failing baseline, unless Options.SkipFailing records it TestFailing;
 // a row in failing (failed in the baseline) is recorded so without being
-// traced. A row whose run dies from infrastructure is an
+// traced, and a row in kept keeps that trace without being run. A row whose run dies from infrastructure is an
 // error too: nothing was observed, so flakiness cannot be told from a
 // broken trace and the run stops.
-func (o Options) traceTests(ctx context.Context, rows []row, failing map[string]bool) ([]Test, error) {
+func (o Options) traceTests(ctx context.Context, rows []row, failing map[string]bool, kept map[string]Test) ([]Test, error) {
 	dir, err := os.MkdirTemp("", "mutrim-trace-")
 	if err != nil {
 		return nil, err
@@ -45,6 +45,10 @@ func (o Options) traceTests(ctx context.Context, rows []row, failing map[string]
 	for i, rw := range rows {
 		if failing[o.qualify(rw)] {
 			tests[i] = o.failingTest(rw)
+			continue
+		}
+		if t, ok := kept[o.qualify(rw)]; ok {
+			tests[i] = t
 			continue
 		}
 		g.Go(func() error {

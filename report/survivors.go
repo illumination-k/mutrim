@@ -7,6 +7,7 @@ import (
 	"go/types"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/illumination-k/mutrim/mutator"
@@ -33,9 +34,67 @@ type Exported struct {
 	// FuncSource is the source of the mutated function, doc comment
 	// included; empty when the file is not among the sources.
 	FuncSource string `json:"func_source,omitempty"`
+	// Gap says why the mutant survives, by the RIPR steps the tests
+	// got through (Reach, Infect, Propagate, Reveal): GapNotReached,
+	// GapNotInfected, GapNotDetected or GapSuspectEquivalent.
+	Gap Gap `json:"gap"`
+	// Hint is a short, operator-specific direction for the test that
+	// would kill the mutant, or for judging it equivalent.
+	Hint string `json:"hint"`
 	// Tests are the rows that reach the mutant and still pass against it;
 	// none for NO_COVERAGE.
 	Tests []ExportedTest `json:"tests"`
+}
+
+// Gap is the step of a fault's detection a surviving mutant's tests miss.
+type Gap string
+
+const (
+	// GapNotReached: no test executes the mutated code (NO_COVERAGE).
+	GapNotReached Gap = "not_reached"
+	// GapNotInfected: tests execute it, but none makes the mutant compute
+	// another value there (Result.NotInfected): an input is missing, such
+	// as the boundary value of a comparison.
+	GapNotInfected Gap = "not_infected"
+	// GapNotDetected: the mutant computes another value, or its effect is
+	// not traced, but no test fails: an assertion on what the code
+	// produces is missing.
+	GapNotDetected Gap = "not_detected"
+	// GapSuspectEquivalent: the mutant changed neither an outcome nor the
+	// path its tests take; it is likely equivalent (accept it) or wants an
+	// assertion on a value the trace cannot see.
+	GapSuspectEquivalent Gap = "suspect_equivalent"
+)
+
+// gapOf classifies a survivor and returns a hint for its test.
+func gapOf(s Survivor) (Gap, string) {
+	switch {
+	case s.Status == runner.NoCoverage:
+		return GapNotReached, "no test runs " + s.Func + ": add a test that calls it and reaches line " + strconv.Itoa(s.Line)
+	case s.NotInfected:
+		return GapNotInfected, infectHint(s.Operator)
+	case s.Status == runner.SuspectEquivalent:
+		return GapSuspectEquivalent, "the mutant left every outcome and path unchanged: if no input can tell it from the original, accept it as equivalent; otherwise assert on the value it changes"
+	}
+	return GapNotDetected, "a reaching test runs the mutated code but asserts nothing it changes: check the result, the error or the side effect of " + s.Func
+}
+
+// infectHint is the input that makes a mutant of operator op compute
+// another value than the original.
+func infectHint(op string) string {
+	switch op {
+	case "relational":
+		return "no test compares values on the boundary: add inputs where the two operands are equal (and one apart)"
+	case "arithmetic", "assignop":
+		return "the operands never tell the operators apart: use values other than 0 and 1, and for division a non-multiple"
+	case "bitwise":
+		return "the operands never tell the operators apart: use values with differing bits set in both"
+	case "negatives":
+		return "the negated value is always zero: use a non-zero input"
+	case "condition", "negation", "errpath":
+		return "the condition always takes the value the mutant forces: add a test where it takes the other one"
+	}
+	return "no test makes the mutated expression evaluate differently: add an input for which it does"
 }
 
 // ExportedTest is a test reaching an Exported survivor.
@@ -47,6 +106,9 @@ type ExportedTest struct {
 	// Source is the test function's source (the parent's for a subtest);
 	// empty when no _test.go among the sources declares it.
 	Source string `json:"source,omitempty"`
+	// Uninfected says the test reaches the site without ever making the
+	// mutant compute another value (Test.Uninfected).
+	Uninfected bool `json:"uninfected,omitzero"`
 }
 
 // ExportSurvivors lists the Survivors of reports, SUSPECT_EQUIVALENT
@@ -74,13 +136,14 @@ func ExportSurvivors(mutants []mutator.Mutant, reports []*runner.Report, sources
 			Operator: m.Operator, Description: m.Description, Class: m.Class, Status: m.Status,
 			Diff: m.Diff, FuncSource: src.funcSource(m.File, m.Func), Tests: []ExportedTest{},
 		}
+		e.Gap, e.Hint = gapOf(m)
 		for _, t := range reaching[m.ID] {
 			fn, _, _ := strings.Cut(strings.TrimPrefix(t.Name, t.Pkg+"."), "/")
 			want := t.Pkg
 			if want == "" {
 				want = filepath.Dir(m.File)
 			}
-			e.Tests = append(e.Tests, ExportedTest{Name: t.Name, Pkg: t.Pkg, Source: src.testSource(fn, want)})
+			e.Tests = append(e.Tests, ExportedTest{Name: t.Name, Pkg: t.Pkg, Source: src.testSource(fn, want), Uninfected: slices.Contains(t.Uninfected, m.ID)})
 		}
 		out = append(out, e)
 	}
