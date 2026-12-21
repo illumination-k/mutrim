@@ -140,6 +140,11 @@ type Options struct {
 	// same mutants in every shard of a run and in every incremental run
 	// with the same seed. Zero is a seed like any other.
 	Seed int64
+	// NoWeak runs a mutant against every row reaching its site. By
+	// default a row whose trace says it never infected the site
+	// (Test.Uninfected) is left out, and a mutant no reaching row
+	// infects is LIVED without being executed (Result.NotInfected).
+	NoWeak bool
 	// Previous, if set, supplies results copied forward for mutants whose
 	// ID it already contains, as long as the tests they were observed with
 	// are unchanged (see Test.Hash); the rest are executed.
@@ -221,7 +226,9 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	if err = logFailing(logger, tests); err != nil {
 		return nil, err
 	}
-	reachers := map[string][]row{}
+	// reachers are the rows reaching each site, infecters those of them a
+	// mutant can be killed by: the ones that infected it (all with NoWeak).
+	reachers, infecters := map[string][]row{}, map[string][]row{}
 	durations := map[string]int64{}
 	ref := baseline{flaky: map[string]bool{}, sites: map[string][]string{}}
 	for i, t := range tests {
@@ -229,6 +236,9 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		ref.sites[t.Name] = slices.Concat(t.Sites, t.Blocks)
 		for _, id := range t.Sites {
 			reachers[id] = append(reachers[id], names[i])
+			if o.infects(t, id) {
+				infecters[id] = append(infecters[id], names[i])
+			}
 		}
 		if t.Flaky {
 			ref.flaky[t.Name] = true
@@ -294,13 +304,16 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		case len(reachers[m.ID]) == 0:
 			*r = Result{MutantID: m.ID, Status: NoCoverage}
 			logger.Printf("%s %s %s:%d %s %q", m.ID, r.Status, m.File, m.Line, m.Func, m.Description)
-		case cached && reusable(m.ID, prev, o.qualifyAll(reachers[m.ID]), now, before):
+		case len(infecters[m.ID]) == 0:
+			*r = Result{MutantID: m.ID, Status: Lived, NotInfected: true}
+			logger.Printf("%s %s %s:%d %s %q (no test infects it)", m.ID, r.Status, m.File, m.Line, m.Func, m.Description)
+		case cached && o.reusable(m.ID, prev, o.qualifyAll(infecters[m.ID]), now, before):
 			*r = prev
 			logger.Printf("%s %s (previous)", m.ID, r.Status)
 		default:
 			g.Go(func() error {
-				timeout := o.mutantTimeout(o.qualifyAll(reachers[m.ID]), durations, maxTimeout)
-				res, err := o.runMutant(gctx, m.ID, reachers[m.ID], timeout, ref)
+				timeout := o.mutantTimeout(o.qualifyAll(infecters[m.ID]), durations, maxTimeout)
+				res, err := o.runMutant(gctx, m.ID, infecters[m.ID], timeout, ref)
 				if err != nil {
 					return err
 				}
@@ -501,6 +514,12 @@ func logSummary(logger *log.Logger, report *Report) {
 	if report.Totals.Suspicious > 0 {
 		logger.Printf("%d of %d mutants have an unconfirmed kill; see suspicious_by", report.Totals.Suspicious, report.Totals.Mutants)
 	}
+}
+
+// infects reports whether row t can kill the mutant of site id it
+// reaches: it infected the site, or Options.NoWeak runs every reaching row.
+func (o Options) infects(t Test, id string) bool {
+	return o.NoWeak || !slices.Contains(t.Uninfected, id)
 }
 
 // jobs is the number of test processes run at once: Options.Jobs, or

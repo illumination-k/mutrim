@@ -377,6 +377,7 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	confirmKills := fs.Int("confirm-kills", 1, "rerun a mutant's killing tests until each has failed this many runs; a kill that does not reproduce is recorded in suspicious_by instead of killed_by")
 	confirmBaseline := fs.Int("confirm-baseline", 1, "run each test this many times while tracing; one that fails in some runs and passes in others is marked flaky, and its failures are never kills")
 	skipFailing := fs.Bool("skip-failing", false, "record a test that fails without a mutant as \"status\": \"failing\" and run the mutants without it, instead of failing the run; the run fails only when no test passes")
+	weak := fs.Bool("weak", true, "skip a test for a mutant whose site it reaches but never infects (the mutant computes the same value there), and report a mutant no reaching test infects LIVED with not_infected, unexecuted; -weak=false runs every reaching test")
 	countSuspect := fs.Bool("count-suspect", false, "count SUSPECT_EQUIVALENT mutants (survivors whose tests reached the same sites as without them) as survivors in the score and the reports")
 	threshold := fs.Float64("threshold", 0, "fail after writing the report when the score is below this (0..1); 0 is off")
 	thresholdCovered := fs.Float64("threshold-covered", 0, "fail after writing the report when the score over the covered mutants (covered_score) is below this (0..1); 0 is off")
@@ -424,7 +425,7 @@ func runRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 
 	opts := runner.Options{
 		TestBin: *testBin, ExtraTests: extra, Dir: *dir, Args: fs.Args(), Subtests: *subtests,
-		ConfirmKills: *confirmKills, ConfirmBaseline: *confirmBaseline, SkipFailing: *skipFailing, CountSuspect: *countSuspect,
+		ConfirmKills: *confirmKills, ConfirmBaseline: *confirmBaseline, SkipFailing: *skipFailing, CountSuspect: *countSuspect, NoWeak: !*weak,
 		Sample: *sample, Seed: *seed,
 		Timeout: *timeout, TimeoutFactor: *timeoutFactor, TimeoutConst: *timeoutConst, MinTimeout: *minTimeout, Jobs: *jobs, Log: stderr,
 	}

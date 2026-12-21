@@ -44,14 +44,15 @@ func HashTests(files []string) (map[string]string, error) {
 }
 
 // reusable reports whether prev, the result of mutant id in the previous
-// report, still holds for the tests now reaching it. A kill holds while
+// report, still holds for the tests now reaching it (the ones that
+// infect it, see Options.NoWeak). A kill holds while
 // every killer is still a trustworthy row reaching the mutant, with the
 // source it had then (PIT's incremental analysis); any other result, or a
 // kill naming no killer, holds while the rows reaching the mutant and
 // their sources are the ones it was observed with, so a new or rewritten
 // test gets its chance at a survivor. Without test sources every hash is
 // empty and only the rows themselves are compared.
-func reusable(id string, prev Result, reaching []string, now, before map[string]Test) bool {
+func (o Options) reusable(id string, prev Result, reaching []string, now, before map[string]Test) bool {
 	if !prev.Status.Executed() {
 		return false
 	}
@@ -67,7 +68,7 @@ func reusable(id string, prev Result, reaching []string, now, before map[string]
 	}
 	then := map[string]string{}
 	for name, t := range before {
-		if slices.Contains(t.Sites, id) {
+		if slices.Contains(t.Sites, id) && o.infects(t, id) {
 			then[name] = t.Hash
 		}
 	}

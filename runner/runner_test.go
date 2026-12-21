@@ -497,6 +497,8 @@ func TestRunSubtests(t *testing.T) {
 		TestBin: bin, Mutants: mutants, Dir: fixtureDir, Timeout: 3 * time.Second, Log: &logs,
 		Subtests: true,
 		Tests:    []string{"TestComparisons", "TestLessRedundant", "TestLoops"},
+		// Every reaching row runs, so the rows of one parent share a process.
+		NoWeak: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1164,7 +1166,16 @@ func TestRunEquivalent(t *testing.T) {
 		t.Fatalf("Scale's %q mutant is not marked equivalent: %+v", scale.Description, scale)
 	}
 
-	rep, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second})
+	// TestMax never infects Max's boundary mutant (no a == b input), so by
+	// default it is LIVED without a run; NoWeak runs it to see the trace.
+	weak, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := result(t, weak, maxBoundary.ID); res.Status != runner.Lived || !res.NotInfected || res.TestsRun != 0 {
+		t.Errorf("Max's boundary mutant = %+v, want LIVED, not infected, not executed", res)
+	}
+	rep, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second, NoWeak: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1190,7 +1201,7 @@ func TestRunEquivalent(t *testing.T) {
 
 	counted, err := runner.Run(t.Context(), runner.Options{
 		TestBin: bin, Mutants: mutants, Dir: equivalentDir, Timeout: 5 * time.Second,
-		CountSuspect: true, Previous: rep,
+		CountSuspect: true, Previous: rep, NoWeak: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1259,5 +1270,51 @@ func TestRunSkipFailing(t *testing.T) {
 	}
 	if killed == 0 {
 		t.Error("no mutant killed; want the passing tests' kills")
+	}
+}
+
+// Weak mutation narrows the rows a mutant runs against without changing
+// the kill matrix: a row that never infects a site cannot kill its
+// mutant, so both runs kill the same mutants by the same rows, and only
+// the not infected survivors and the rows run differ.
+func TestRunWeakKeepsKillMatrix(t *testing.T) {
+	bin, mutants := buildFixture(t)
+	run := func(noWeak bool) *runner.Report {
+		t.Helper()
+		// The fixture's top-level tests check every boundary; its subtests
+		// do not, so some rows leave a site uninfected.
+		rep, err := runner.Run(t.Context(), runner.Options{TestBin: bin, Mutants: mutants, Dir: fixtureDir, Timeout: 3 * time.Second, Subtests: true, NoWeak: noWeak})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	weak, full := run(false), run(true)
+	var weakRun, fullRun, uninfected int
+	for _, tt := range weak.Tests {
+		uninfected += len(tt.Uninfected)
+		for _, id := range tt.Uninfected {
+			if !slices.Contains(tt.Sites, id) {
+				t.Errorf("%s: uninfected %s is not among its sites", tt.Name, id)
+			}
+		}
+	}
+	if uninfected == 0 {
+		t.Error("no row of the fixture leaves a site uninfected")
+	}
+	for _, w := range weak.Results {
+		f := result(t, full, w.MutantID)
+		weakRun += w.TestsRun
+		fullRun += f.TestsRun
+		killed := func(s runner.Status) bool { return s == runner.Killed || s == runner.Timeout }
+		if killed(w.Status) != killed(f.Status) || !slices.Equal(slices.Sorted(slices.Values(w.KilledBy)), slices.Sorted(slices.Values(f.KilledBy))) {
+			t.Errorf("%s: weak %s by %v, full %s by %v", w.MutantID, w.Status, w.KilledBy, f.Status, f.KilledBy)
+		}
+		if w.NotInfected && (w.Status != runner.Lived || w.TestsRun != 0 || killed(f.Status)) {
+			t.Errorf("%s: not infected %+v, full %+v", w.MutantID, w, f)
+		}
+	}
+	if weakRun >= fullRun {
+		t.Errorf("weak mutation ran %d rows, full %d: want fewer", weakRun, fullRun)
 	}
 }

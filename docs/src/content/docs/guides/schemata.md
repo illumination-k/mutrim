@@ -79,6 +79,19 @@ equivalence; Schuler & Zeller, STVR 2013). Neither counts towards the score; `ru
 -count-suspect` (the `count_suspect` attribute of `mutation_test`) counts suspects as survivors
 again, in the score, the weak spots and the exported reports.
 
+Reaching a site is not enough to kill its mutant: the test must also make the mutant compute
+another value there (weak mutation, the Infect step of RIPR). The helpers whose mutant is a
+side-effect-free function of operands they already hold (`mut.Cmp`, `Arith`, `ArithInt`,
+`Bit`, `Shift`, `Neg`, `Cond`) evaluate the mutant too during the trace, and record whether the
+two values ever differed. A row that reaches such a site without infecting it lists the site
+under `uninfected` in `tests[]` and is not run against that mutant: it would run exactly as it
+does without it. A mutant no reaching row infects is `LIVED` with `"not_infected": true`
+without being executed (`totals.not_infected` counts them): a boundary mutant such as `>=` →
+`>` that no test feeds the boundary value. A floating-point zero, an integer division by zero
+and a NaN count as infected, since the original and the mutant can still be told apart. `run
+-weak=false` (the `weak` attribute of `mutation_test`) runs every reaching row; the kill matrix
+is the same either way for deterministic tests.
+
 `run -subtests` makes each subtest a row of that matrix instead of its parent: the baseline
 run names them (`=== RUN TestParse/empty_input`), each is traced on its own with
 `-test.run '^TestParse$/^empty_input$'`, and per mutant the reaching subtests of one parent

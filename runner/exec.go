@@ -65,7 +65,7 @@ func (o Options) traceTests(ctx context.Context, rows []row, failing map[string]
 func (o Options) traceTest(ctx context.Context, rw row, runs int, trace func(run int) string) (Test, error) {
 	t := o.test(rw)
 	name := t.Name
-	sites := map[string]bool{}
+	sites, weak, infected := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var failures int
 	var failed *execResult
 	for run := range runs {
@@ -80,11 +80,13 @@ func (o Options) traceTest(ctx context.Context, rw row, runs int, trace func(run
 			failures++
 			failed = res
 		}
-		reached, err := readTrace(trace(run))
+		tr, err := readTrace(trace(run))
 		if err != nil {
 			return Test{}, err
 		}
-		maps.Copy(sites, reached)
+		maps.Copy(sites, tr.reached)
+		maps.Copy(weak, tr.weak)
+		maps.Copy(infected, tr.infected)
 		t.DurationMS = max(t.DurationMS, res.DurationMS)
 	}
 	if failures == runs {
@@ -97,10 +99,15 @@ func (o Options) traceTest(ctx context.Context, rw row, runs int, trace func(run
 	// A traced ID that is no mutant's is a block's (mut.Reach).
 	t.Sites, t.Blocks = []string{}, []string{}
 	for _, id := range slices.Sorted(maps.Keys(sites)) {
-		if o.sites[id] {
-			t.Sites = append(t.Sites, id)
-		} else {
+		if !o.sites[id] {
 			t.Blocks = append(t.Blocks, id)
+			continue
+		}
+		t.Sites = append(t.Sites, id)
+		// A site whose mutant no run made compute another value: the
+		// row cannot kill it (weak mutation; see mut).
+		if weak[id] && !infected[id] {
+			t.Uninfected = append(t.Uninfected, id)
 		}
 	}
 	return t, nil
@@ -124,21 +131,37 @@ func (o Options) failingTest(rw row) Test {
 	return t
 }
 
-// readTrace reads the sites a GOMUTANT_TRACE file lists and removes the
-// file; a missing file means no site was reached.
-func readTrace(path string) (map[string]bool, error) {
+// traced is what a GOMUTANT_TRACE file lists: the sites and blocks the
+// process reached, the sites among them whose helper compared its mutant
+// with the original (weak), and the ones whose mutant computed another
+// value at least once (infected).
+type traced struct {
+	reached, weak, infected map[string]bool
+}
+
+// readTrace reads a GOMUTANT_TRACE file (see mut for its lines) and
+// removes it; a missing file means nothing was reached.
+func readTrace(path string) (traced, error) {
+	tr := traced{reached: map[string]bool{}, weak: map[string]bool{}, infected: map[string]bool{}}
 	data, err := os.ReadFile(path) //nolint:gosec // our own temp file
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return tr, err
 	}
-	sites := map[string]bool{}
-	for id := range strings.FieldsSeq(string(data)) {
-		sites[id] = true
+	for line := range strings.FieldsSeq(string(data)) {
+		switch {
+		case strings.HasPrefix(line, "!"):
+			tr.infected[line[1:]] = true
+		case strings.HasPrefix(line, "?"):
+			tr.weak[line[1:]] = true
+			tr.reached[line[1:]] = true
+		default:
+			tr.reached[line] = true
+		}
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return tr, err
 	}
-	return sites, nil
+	return tr, nil
 }
 
 // runMutant runs the rows reaching mutant id against it and merges the
@@ -221,10 +244,11 @@ func (o Options) runGroup(ctx context.Context, r *Result, bin int, group []strin
 	if err != nil {
 		return "", false, err
 	}
-	reached, err := readTrace(trace)
+	tr, err := readTrace(trace)
 	if err != nil {
 		return "", false, err
 	}
+	reached := tr.reached
 	qualified := make([]string, len(group))
 	for i, name := range group {
 		qualified[i] = o.qualify(row{bin, name})

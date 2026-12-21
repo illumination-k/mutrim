@@ -398,6 +398,7 @@ def mutation_test(
         confirm_baseline = 1,
         skip_failing = False,
         count_suspect = False,
+        weak = True,
         threshold = None,
         threshold_covered = None,
         sample = None,
@@ -521,6 +522,10 @@ def mutation_test(
             tests reached the same sites as without them) as survivors
             (`mutrim run -count-suspect`); by default they count towards no
             score.
+        weak: skips, for each mutant, the tests that reach its site without
+            ever making it compute another value (weak mutation), and
+            reports a mutant no reaching test infects `LIVED` with
+            `not_infected` without running it (`mutrim run -weak`).
         threshold: fails the test when the mutation score is below this
             fraction, e.g. `0.8` (`mutrim run -threshold`); unset is off.
         threshold_covered: fails the test when the score over the covered
@@ -623,6 +628,7 @@ def mutation_test(
                (["-confirm-baseline={}".format(confirm_baseline)] if confirm_baseline > 1 else []) +
                (["-skip-failing"] if skip_failing else []) +
                (["-count-suspect"] if count_suspect else []) +
+               ([] if weak else ["-weak=false"]) +
                (["-jobs={}".format(jobs)] if jobs != None else []) +
                (["-min-timeout={}".format(min_timeout)] if min_timeout != None else []) +
                (["-threshold={}".format(threshold)] if threshold != None else []) +

@@ -88,6 +88,11 @@ type Test struct {
 	// Sites lists the IDs of the mutants whose site the test reaches; only
 	// these can be killed by it.
 	Sites []string `json:"sites"`
+	// Uninfected lists the sites among Sites whose mutant never computed
+	// another value than the original while the test ran (weak mutation,
+	// see mut): the test runs exactly as it would with the mutant active,
+	// so it cannot kill it, and the mutant is not run against it.
+	Uninfected []string `json:"uninfected,omitempty"`
 	// Blocks lists the IDs of the blocks (mutator.Block) the test reaches:
 	// the rest of its trace, which covers code with no mutant site too.
 	Blocks []string `json:"blocks"`
@@ -131,6 +136,11 @@ type Result struct {
 	// TimeoutMS is the timeout each of the mutant's test processes ran
 	// under, so a TIMEOUT can be audited; zero when nothing ran.
 	TimeoutMS int64 `json:"timeout_ms,omitzero"`
+	// NotInfected marks a LIVED mutant that was not executed: tests reach
+	// its site, but none made its mutant compute another value than the
+	// original (Test.Uninfected), so none can kill it. A test with an
+	// input that tells the two apart (a boundary value) is missing.
+	NotInfected bool `json:"not_infected,omitzero"`
 	// Changed says the mutant lies on a line the diff scoping the run
 	// adds (Options.InDiff), as opposed to one only its tests reach.
 	Changed bool `json:"changed,omitzero"`
@@ -151,7 +161,10 @@ type Totals struct {
 	Mutants int `json:"mutants"`
 	Killed  int `json:"killed"`
 	Lived   int `json:"lived"`
-	Timeout int `json:"timeout"`
+	// NotInfected counts the LIVED mutants no reaching test infected
+	// (Result.NotInfected); they are part of Lived.
+	NotInfected int `json:"not_infected"`
+	Timeout     int `json:"timeout"`
 	// RunError counts the mutants whose run died from infrastructure: no
 	// test failed, so nothing the run observed says anything about them.
 	// They count towards no score and are never copied forward.
@@ -275,6 +288,9 @@ func (r *Report) total() {
 			t.Killed++
 		case Lived:
 			t.Lived++
+			if res.NotInfected {
+				t.NotInfected++
+			}
 		case Timeout:
 			t.Timeout++
 		case RunError:

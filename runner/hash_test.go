@@ -78,7 +78,7 @@ func TestReusable(t *testing.T) {
 		"survivor, test swapped":    {lived, []string{"TestA", "TestC"}, map[string]Test{"TestA": before["TestA"], "TestC": {Hash: "b"}}, false},
 		"run error is never reused": {Result{Status: RunError}, []string{"TestA", "TestB"}, before, false},
 	} {
-		if got := reusable("m", tc.prev, tc.reaching, tc.now, before); got != tc.want {
+		if got := (Options{}).reusable("m", tc.prev, tc.reaching, tc.now, before); got != tc.want {
 			t.Errorf("%s: reusable = %v, want %v", name, got, tc.want)
 		}
 	}
