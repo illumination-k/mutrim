@@ -67,6 +67,8 @@ def _mutrim_schemata_impl(ctx):
     args.add_joined("-critical", ctx.attr.critical, join_with = ",", omit_if_empty = True)
     if ctx.attr.no_arid:
         args.add("-no-arid")
+    if ctx.file.extra:
+        args.add("-extra", ctx.file.extra)
     args.add("-schemata", overlay.dirname)
     args.add("-blocks", ctx.outputs.blocks)
     args.add("-o", ctx.outputs.mutants)
@@ -76,7 +78,7 @@ def _mutrim_schemata_impl(ctx):
         progress_message = "Generating mutants of %{label}",
         executable = ctx.executable._mutrim,
         arguments = [args],
-        inputs = depset(go_srcs + exports + [importcfg], transitive = [go.stdlib.libs]),
+        inputs = depset(go_srcs + exports + [importcfg] + ctx.files.extra, transitive = [go.stdlib.libs]),
         outputs = schemata + [overlay, ctx.outputs.mutants, ctx.outputs.blocks],
         env = go.env_for_path_mapping,
         toolchain = None,
@@ -152,6 +154,10 @@ matching call and of its arguments are ignored (`mutrim gen -arid`).""",
         ),
         "critical": attr.string_list(
             doc = "Globs over the file path whose mutants are critical (`mutrim gen -critical`).",
+        ),
+        "extra": attr.label(
+            allow_single_file = [".json"],
+            doc = "Externally proposed mutants to add (`mutrim gen -extra`), as `mutrim propose` writes them.",
         ),
         "no_arid": attr.bool(
             doc = """Turns the built-in arid rules off; `arid` still applies
@@ -398,6 +404,7 @@ def mutation_test(
         arid = [],
         no_arid = False,
         critical = [],
+        extra = None,
         accept = None,
         subtests = False,
         confirm_kills = 1,
@@ -517,6 +524,11 @@ def mutation_test(
             function documented `//mutrim:critical`: a critical survivor
             fails the test unless an accept file keeps it, and `sample`
             never leaves one out (`mutrim gen -critical`).
+        extra: a file of externally proposed mutants, an LLM's
+            (`mutrim propose`, usually `mutrim.extra.json`) or your own,
+            added to the generated ones (`mutrim gen -extra`). It is a source
+            file: no model is called during the build. Keep one per package,
+            since a change of it regenerates every package reading it.
         accept: an accept file (`mutrim accept`, usually
             `mutrim.accepted.json`): its survivors are `ACCEPTED`, out of every
             score and of the critical check (`mutrim run -accept`).
@@ -603,6 +615,7 @@ def mutation_test(
         arid = arid,
         no_arid = no_arid,
         critical = critical,
+        extra = extra,
         testonly = True,
         visibility = ["//visibility:private"],
     )
@@ -624,7 +637,7 @@ def mutation_test(
         testonly = True,
         visibility = ["//visibility:private"],
     )
-    extra = []
+    relinks = []
     for i, test in enumerate(extra_tests):
         relinked = "{}_extra{}".format(name, i)
         mutrim_relink(
@@ -639,7 +652,7 @@ def mutation_test(
             tags = build_kwargs["tags"],
             visibility = ["//visibility:private"],
         )
-        extra.append(":" + relinked)
+        relinks.append(":" + relinked)
     _mutrim_test(
         name = name,
         # Flags of `mutrim bazel-test`; the arguments are the library
@@ -647,7 +660,7 @@ def mutation_test(
         # to `mutrim run`.
         args = ["bazel-test", "-test-bin", "$(rlocationpath :{}_test)".format(schemata), "-mutants", "$(rlocationpath :{})".format(mutants), "-blocks", "$(rlocationpath :{})".format(blocks)] +
                ["-test-src=$(rlocationpath {})".format(src) for src in srcs] +
-               ["-extra-test=$(rlocationpath {})".format(t) for t in extra] +
+               ["-extra-test=$(rlocationpath {})".format(t) for t in relinks] +
                (["-accept=$(rlocationpath {})".format(accept)] if accept else []) +
                ["$(rlocationpaths :{})".format(lib_srcs), "--"] +
                (["-subtests"] if subtests else []) +
@@ -665,7 +678,7 @@ def mutation_test(
                (["-seed={}".format(seed)] if seed != None else []) +
                (["-per-line"] if per_line else []) +
                (["-time-budget={}".format(time_budget)] if time_budget != None else []),
-        data = [":" + schemata + "_test", ":" + mutants, ":" + blocks, ":" + lib_srcs] + srcs + extra + ([accept] if accept else []),
+        data = [":" + schemata + "_test", ":" + mutants, ":" + blocks, ":" + lib_srcs] + srcs + relinks + ([accept] if accept else []),
         # Makes the rules_go test binary change to its package directory
         # under the runfiles tree, as it does when Bazel runs it directly.
         env = {"GO_TEST_RUN_FROM_BAZEL": "1"} | env,

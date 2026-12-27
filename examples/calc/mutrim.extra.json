@@ -1,0 +1,16 @@
+[
+  {
+    "file": "examples/calc/calc.go",
+    "func": "Clamp",
+    "original": "x > hi",
+    "replacement": "x > hi && lo < hi",
+    "description": "a range of one value is not applied from above: Clamp(5, 3, 3) returns 5"
+  },
+  {
+    "file": "examples/calc/calc.go",
+    "func": "Sum",
+    "original": "xs",
+    "replacement": "xs[min(1, len(xs)):]",
+    "description": "the first number is skipped, as if it had seeded the total: Sum(1, 2, 3) returns 5"
+  }
+]
