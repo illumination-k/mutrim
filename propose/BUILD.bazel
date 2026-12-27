@@ -1,0 +1,22 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "propose",
+    srcs = ["propose.go"],
+    importpath = "github.com/illumination-k/mutrim/propose",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//mutator",
+        "@org_golang_x_tools//go/packages",
+    ],
+)
+
+go_test(
+    name = "propose_test",
+    srcs = ["propose_test.go"],
+    deps = [
+        ":propose",
+        "//mutator",
+        "@org_golang_x_tools//go/packages",
+    ],
+)

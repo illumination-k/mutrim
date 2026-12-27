@@ -26,6 +26,7 @@ mutation_test(
     confirm_kills = 3,                     # optional; `mutrim run -confirm-kills`
     confirm_baseline = 3,                  # optional; `mutrim run -confirm-baseline`
     skip_failing = True,                   # optional; `mutrim run -skip-failing`
+    extra = "mutrim.extra.json",           # optional; `mutrim gen -extra`, see External mutants
     extra_tests = ["//app:app_test"],      # optional; `mutrim run -extra-test`
     threshold = 0.8,                       # optional; `mutrim run -threshold`
     sample = 0.2,                          # optional; `mutrim run -sample`
@@ -45,7 +46,10 @@ mutation_test(
 1 ディレクトリ。パッケージ全体の判定には、各シャードのレポートをまとめて `mutrim minimize` や
 `mutrim report` に渡す) に書き出す。ミュータントはハーメティックに生成される。ルールは、
 rules_go が依存に対してコンパイルしたエクスポートデータに対してライブラリを型検査するので、
-サンドボックス内で `go` コマンドは一切実行されない。`extra_tests` は、ライブラリを import する
+サンドボックス内で `go` コマンドは一切実行されない。`extra` は、コミットしたファイル
+([`mutrim propose`](../external-mutants/) が書き出す) のミュータントを加えるので、ビルド中にモデルを
+呼ぶこともない。変更すると、それを読むすべてのパッケージのミュータントが作り直されるので、
+パッケージごとに 1 つ置く (`mutrim propose -o pkg/mutrim.extra.json ./pkg`)。`extra_tests` は、ライブラリを import する
 パッケージの `go_test` を指定する。それぞれはスキーマタライブラリに対して再リンクされ
 (`mutant_calc_extra0`, ...)、`go_test` 自身が外部テストに対して行うように、テストとライブラリの
 間にあるすべてのパッケージが再コンパイルされ、そのテストもミュータントに対して実行される。

@@ -79,6 +79,12 @@ commands:
             and every block traced, which -blocks lists;
             -importpath type-checks the given files from export data
             (Bazel mode)
+  propose   have a language model propose mutants that look like real bugs:
+            -cmd is any command answering a prompt on stdin (mutrim itself
+            calls no model), asked per function, -in-diff only about the
+            changed ones; the proposals that compile and repeat no other
+            mutant are added to mutrim.extra.json, the input of gen -extra
+            and test -extra; without -cmd it prints the prompts
   overlay   write one mutant and print a go build -overlay file for it;
             -operators must match the gen run the mutant comes from
   run       execute a schemata test binary once per mutant, against the
@@ -162,6 +168,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runExportSurvivors(args[1:], stdout, stderr)
 	case "accept":
 		return runAccept(args[1:], stderr)
+	case "propose":
+		return runPropose(ctx, args[1:], stdout, stderr)
 	case "select-tests":
 		return runSelectTests(args[1:], stdout, stderr)
 	case "test":

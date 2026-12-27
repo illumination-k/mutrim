@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "import.go",
         "main.go",
+        "propose.go",
         "test.go",
     ],
     importpath = "github.com/illumination-k/mutrim/cmd/mutrim",
@@ -15,6 +16,7 @@ go_library(
         "//minimize",
         "//mut",
         "//mutator",
+        "//propose",
         "//report",
         "//runner",
         "@org_golang_x_sync//errgroup",
