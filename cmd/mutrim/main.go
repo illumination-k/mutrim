@@ -216,7 +216,7 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	extras, err := readExtras(*extraPath)
+	proposed, err := readExtras(*extraPath)
 	if err != nil {
 		return err
 	}
@@ -242,14 +242,13 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 	}
+	extras, unplaced := mutator.SplitExtras(pkgs, proposed)
 	mutants, blocks := []mutator.Mutant{}, []mutator.Block{}
 	overlay := mutator.Overlay{Replace: map[string]string{}}
 	for _, pkg := range pkgs {
 		opts := mutator.Options{Operators: ops, TypeCheck: !*noCheck, Filter: filter, Diff: diff, Critical: critical}
 		ms := mutator.Generate(pkg, opts)
-		var mine []mutator.Extra
-		mine, extras = mutator.PackageExtras(pkg, extras)
-		ms = append(ms, generateExtra(pkg, ms, mine, opts, stderr)...)
+		ms = append(ms, generateExtra(pkg, ms, extras[pkg], opts, stderr)...)
 		bs := mutator.Blocks(pkg)
 		if *schemata != "" {
 			if err := writeSchemata(*schemata, pkg, ms, bs, mutator.RuntimePath, &overlay); err != nil {
@@ -259,7 +258,7 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 		mutants = append(mutants, ms...)
 		blocks = append(blocks, bs...)
 	}
-	for _, e := range extras {
+	for _, e := range unplaced {
 		_, _ = fmt.Fprintf(stderr, "mutrim: gen -extra: %s: no loaded package has this file\n", e.File)
 	}
 	if *schemata != "" {

@@ -1,8 +1,12 @@
 package mutator_test
 
 import (
+	"errors"
+	"go/format"
 	"strings"
 	"testing"
+
+	"golang.org/x/tools/go/packages"
 
 	"github.com/illumination-k/mutrim/mutator"
 )
@@ -98,12 +102,101 @@ func TestGenerateExtraErrors(t *testing.T) {
 	}
 }
 
-func TestPackageExtras(t *testing.T) {
-	pkg := load(t, "extra")
-	mine, rest := mutator.PackageExtras(pkg, []mutator.Extra{extras["expr"], extras["type"], extras["nofile"]})
-	if len(mine) != 2 || len(rest) != 1 || rest[0].File != "other.go" {
-		t.Errorf("mine=%v rest=%v", mine, rest)
+// A module-relative path names one file: a package with a file of that name
+// further down never takes the entry, loaded or not.
+func TestSplitExtras(t *testing.T) {
+	pkgs := []*packages.Package{load(t, "extra"), load(t, "calls")}
+	full := mutator.ModulePath(pkgs[1], pkgs[1].GoFiles[0])
+	byPkg, rest := mutator.SplitExtras(pkgs, []mutator.Extra{
+		extras["expr"], {File: full}, extras["nofile"], {File: "mutator/extra.go"},
+	})
+	if full != "mutator/testdata/calls/calls.go" || len(byPkg[pkgs[0]]) != 1 || len(byPkg[pkgs[1]]) != 1 {
+		t.Errorf("%s: byPkg = %v", full, byPkg)
 	}
+	if len(rest) != 2 || rest[0].File != "other.go" || rest[1].File != "mutator/extra.go" {
+		t.Errorf("rest = %v", rest)
+	}
+}
+
+// CheckExtras answers per entry, in order, whatever fails first.
+func TestCheckExtras(t *testing.T) {
+	pkg := load(t, "extra")
+	generated := mutator.Generate(pkg, mutator.Options{TypeCheck: true})
+	names := []string{"undefined", "nofile", "expr", "duplicate", "ambiguous", "identical", "unparseable", "stmt"}
+	in := make([]mutator.Extra, len(names))
+	for i, name := range names {
+		in[i] = extras[name]
+	}
+	verdicts := mutator.CheckExtras(pkg, generated, in)
+	for i, want := range []string{"undefined: y", "no file other.go", "", "duplicate of ", "matches 3 sites", "changes nothing", "original:", ""} {
+		if got := verdicts[i]; (got == nil) != (want == "") || got != nil && !strings.Contains(got.Error(), want) {
+			t.Errorf("%s: got %v, want %q", names[i], got, want)
+		}
+	}
+	if !errors.Is(verdicts[4], mutator.ErrAmbiguous) {
+		t.Errorf("ambiguous: %v is not ErrAmbiguous", verdicts[4])
+	}
+}
+
+// The ID is that of the rewrite: a reworded description keeps it, and two
+// rewrites described alike do not share it.
+func TestExtraIDIgnoresDescription(t *testing.T) {
+	pkg := load(t, "extra")
+	id := func(replacement, description string) string {
+		ms, errs := mutator.GenerateExtra(pkg, nil, []mutator.Extra{{File: "extra.go", Func: "Words", Original: "n++", Replacement: replacement, Description: description}}, mutator.Options{TypeCheck: true})
+		if len(errs) > 0 || len(ms) != 1 {
+			t.Fatal(ms, errs)
+		}
+		return ms[0].ID
+	}
+	if id("n += 2", "counts twice") != id("n  +=  2", "double count") {
+		t.Error("the description changed the ID")
+	}
+	if id("n += 2", "miscount") == id("n += 3", "miscount") {
+		t.Error("two rewrites share an ID")
+	}
+}
+
+// The forms a model's proposals take beside the plain expression: calls that
+// are statements, and rewrites that compile alone but not as a schemata.
+func TestCheckExtrasForms(t *testing.T) {
+	pkg := load(t, "extraforms")
+	for name, tc := range map[string]struct {
+		fn, original, replacement, want string
+	}{
+		"void call swapped":       {"Locked", "mu.Lock()", "mu.RLock()", ""},
+		"void call removed":       {"Locked", "mu.Lock()", "", ""},
+		"value call swapped":      {"Closed", "a.Close()", "b.Close()", ""},
+		"call to no call":         {"Closed", "a.Close()", "nil", "is not used"},
+		"deferred call":           {"Closed", "b.Close()", "nil", "original not found"},
+		"defer statement":         {"Closed", "defer b.Close()", "b.Close()", ""},
+		"space inside a string":   {"Joined", `", "`, `","`, ""},
+		"space outside a string":  {"Joined", `strings.Join(xs, ", ")`, `strings.Join( xs,", " )`, "changes nothing"},
+		"to fallthrough":          {"Case", "y = 1", "fallthrough", "cannot be selected at run time"},
+		"select receive":          {"Receive", "<-a", "<-b", "cannot be selected at run time"},
+		"constant array key":      {"Keyed", "red", "blue", "cannot be selected at run time"},
+		"variable declared later": {"Case", "y = 1", "z = 1", "undefined: z"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := source(t, pkg)
+			err := mutator.CheckExtras(pkg, nil, []mutator.Extra{{File: "extraforms.go", Func: tc.fn, Original: tc.original, Replacement: tc.replacement}})[0]
+			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+			if source(t, pkg) != before {
+				t.Error("the check left the syntax tree changed")
+			}
+		})
+	}
+}
+
+func source(t *testing.T, pkg *packages.Package) string {
+	t.Helper()
+	var b strings.Builder
+	if err := format.Node(&b, pkg.Fset, pkg.Syntax[0]); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
 }
 
 // TestSchemataExtra embeds extra mutants next to the generated ones: the

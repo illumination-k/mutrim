@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"go/types"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -174,7 +173,7 @@ func (x *sourceIndex) parse(path, src string) *parsedFile {
 	if f, err := parser.ParseFile(p.fset, path, src, parser.ParseComments|parser.SkipObjectResolution); err == nil {
 		for _, decl := range f.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok {
-				p.funcs[funcName(fn)] = fn
+				p.funcs[mutator.FuncName(fn)] = fn
 			}
 		}
 	}
@@ -236,13 +235,4 @@ func (p *parsedFile) text(name string) string {
 	}
 	tf := p.fset.File(fn.Pos())
 	return p.src[tf.Offset(start):tf.Offset(fn.End())]
-}
-
-// funcName spells a declaration as Mutant.Func does: "Name" or
-// "(*T).Name".
-func funcName(fn *ast.FuncDecl) string {
-	if fn.Recv == nil || len(fn.Recv.List) == 0 {
-		return fn.Name.Name
-	}
-	return "(" + types.ExprString(fn.Recv.List[0].Type) + ")." + fn.Name.Name
 }

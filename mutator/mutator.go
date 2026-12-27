@@ -332,7 +332,7 @@ func newWalker(ctx *Context, ops []Operator, f *ast.File, fn *ast.FuncDecl, filt
 		ops:      ops,
 		file:     f,
 		fn:       fn,
-		funcName: funcName(fn),
+		funcName: FuncName(fn),
 		arid:     filter.aridNodes(ctx.Info, fn),
 		sigs:     []*types.Signature{signatureOf(ctx.Info, fn.Name)},
 		counters: []int{0},
@@ -443,8 +443,8 @@ func signatureOf(info *types.Info, name *ast.Ident) *types.Signature {
 	return sig
 }
 
-// funcName renders a declaration as "Name" or "(*T).Name".
-func funcName(fn *ast.FuncDecl) string {
+// FuncName renders a declaration as "Name" or "(*T).Name".
+func FuncName(fn *ast.FuncDecl) string {
 	if fn.Recv == nil || len(fn.Recv.List) == 0 {
 		return fn.Name.Name
 	}
