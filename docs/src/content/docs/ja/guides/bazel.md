@@ -27,6 +27,7 @@ mutation_test(
     confirm_baseline = 3,                  # optional; `mutrim run -confirm-baseline`
     skip_failing = True,                   # optional; `mutrim run -skip-failing`
     extra = "mutrim.extra.json",           # optional; `mutrim gen -extra`, see External mutants
+    extra_strict = True,                   # optional; `mutrim gen -extra-strict`
     extra_tests = ["//app:app_test"],      # optional; `mutrim run -extra-test`
     threshold = 0.8,                       # optional; `mutrim run -threshold`
     sample = 0.2,                          # optional; `mutrim run -sample`

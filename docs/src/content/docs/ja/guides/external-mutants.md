@@ -98,7 +98,7 @@ mutrim test -extra extra.json ./...   # ワンショットドライバーも受�
   (`description` は含まない)。
   書き換えを適用したままパッケージ全体を再検査するので、未使用変数や型の不一致も捕まる。
   失敗したエントリは `viable: false` で、エラーは `reason` に入る。単一の箇所を指さない
-  エントリは stderr に報告されてスキップされ、致命的にはならない。
+  エントリは stderr に報告されてスキップされ、`-extra-strict` を付けたときだけ失敗になる。
 - 生成済みミュータント (または先のエントリ) が既に行う書き換えは `duplicate` として無視され、
   `reason` がそのミュータントを示す。何も変えないものは `equivalent: "identical"` になる。
 - インラインディレクティブ (`//mutrim:disable extra`) と gen のフィルタは適用されるが、
@@ -107,6 +107,31 @@ mutrim test -extra extra.json ./...   # ワンショットドライバーも受�
   `if mut.Active(id) { repl } else { orig }` として埋め込むので、片側しか実行されない。型検査はこの形でも行う。
   アドレス可能または定数でなければならない式、ファイルが型名を書けない式、宣言やラベルを
   持つ文は viable でない。
+
+### 過去のバグを捕まえ続ける
+
+テストが落ちることを確かめるためにコードを一度壊したなら、その壊し方をエントリに残せば、同じ確認を
+何度でも実行できる。この用途では、ファイルのミュータントだけを走らせ、どのエントリも抜け落ちないようにする。
+
+```python
+mutation_test(
+    name = "mutant_calc_extra",
+    srcs = ["calc_test.go"],
+    embed = [":calc"],
+    count_suspect = True,
+    extra = "mutrim.extra.json",
+    extra_strict = True,
+    operators = ["extra"],
+    threshold = 1.0,
+)
+```
+
+- `operators = ["extra"]` (`-operators extra`) はルールベースのミュータントを作らないので、しきい値は
+  エントリだけを数える。
+- `extra_strict` (`gen -extra-strict`) は、実行するミュータントにならないエントリがあるとビルドを
+  失敗させる。コードが無くなった、コンパイルできない、何も変えない、別のミュータントやフィルターに
+  除かれた、のどれかである。これが無いと、リファクタリングのたびにエントリが黙って検査から抜ける。
+- `count_suspect` は、デフォルトではスコアに入らない `SUSPECT_EQUIVALENT` のエントリも生存とみなす。
 
 ## 出力: `export-survivors`
 

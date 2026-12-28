@@ -174,7 +174,9 @@ overlay (`mut.Source`, `Lower`'s runtime path), so the target's `go.mod` never c
   package with the rewrite applied, then in its schemata form (`extraOp.recheck`), since one entry
   that breaks the build breaks every mutant's; a failure is
   `viable: false` with the error in `reason`. A rewrite another mutant makes (the function
-  prints the same) is ignored as `duplicate`. Expressions lower to a closure spelling the
+  prints the same) is ignored as `duplicate`. `gen -extra-strict` (the `extra_strict` attribute)
+  fails on an entry that makes no mutant to run (`Mutant.WhyNotRun`), and `-operators extra`
+  makes no other mutant: together, a committed file is a regression check. Expressions lower to a closure spelling the
   result type, statements to `if mut.Active(id) { repl } else { orig }`.
 - `mutrim propose` fills that file from a language model: per function, a prompt (`propose`)
   goes to `-cmd`, any shell command, and what `CheckExtras` accepts of the answer is added to

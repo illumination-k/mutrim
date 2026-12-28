@@ -338,6 +338,9 @@ func TestOperators(t *testing.T) {
 		"default,call,concurrency": names(mutator.AllOperators),
 		"call":                     "call",
 		"concurrency":              "concurrency",
+		// External mutants come from GenerateExtra, not from an operator here.
+		"extra":         "",
+		"extra,default": defaults,
 	}
 	for spec, want := range cases {
 		ops, err := mutator.Operators(spec)
@@ -347,7 +350,7 @@ func TestOperators(t *testing.T) {
 			t.Errorf("%q = %s, want %s", spec, got, want)
 		}
 	}
-	for _, spec := range []string{"bogus", "-default", "default,-relational,-x", "-constant"} {
+	for _, spec := range []string{"bogus", "-default", "default,-relational,-x", "-constant", "-extra"} {
 		if _, err := mutator.Operators(spec); err == nil {
 			t.Errorf("%q: expected an error", spec)
 		}
