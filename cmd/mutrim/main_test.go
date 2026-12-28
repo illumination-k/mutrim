@@ -15,6 +15,7 @@ import (
 
 	"github.com/illumination-k/mutrim/criteria"
 	"github.com/illumination-k/mutrim/mutator"
+	"github.com/illumination-k/mutrim/propose"
 	"github.com/illumination-k/mutrim/report"
 	"github.com/illumination-k/mutrim/runner"
 )
@@ -558,6 +559,12 @@ func TestCommandErrors(t *testing.T) {
 		"test bad operators":         {"test", "-operators", "bogus", fixture},
 		"test bad package":           {"test", "-out", dir, "./does/not/exist"},
 		"test no tests":              {"test", "-out", dir, "../../mutator/testdata/broken"},
+		"propose bad flag":           {"propose", "-bogus"},
+		"propose bad rounds":         {"propose", "-rounds", "0", fixture},
+		"propose bad match":          {"propose", "-match", "(", fixture},
+		"propose bad package":        {"propose", "./does/not/exist"},
+		"propose malformed file":     {"propose", "-o", malformed, fixture},
+		"propose unwritable output":  {"propose", "-o", notADir, "-cmd", "echo []", fixture},
 		"overlay bad flag":           {"overlay", "-bogus"},
 		"overlay without id":         {"overlay", fixture},
 		"overlay bad package":        {"overlay", "-id", "0000000000000000", "./does/not/exist"},
@@ -1269,6 +1276,102 @@ func TestGenExtraThenExportSurvivors(t *testing.T) {
 	if !strings.Contains(s.Diff, `strings.Split(s, " ")`) || !strings.HasPrefix(s.FuncSource, "// Words counts") ||
 		len(s.Tests) != 1 || s.Tests[0].Name != "TestWords" || !strings.HasPrefix(s.Tests[0].Source, "func TestWords(") {
 		t.Errorf("survivor = %+v", s)
+	}
+}
+
+// The model of a propose run is any shell command: the first round's
+// rejection reaches it, what it gets right ends up in a file test -extra
+// runs, and a second run asks about nothing.
+func TestPropose(t *testing.T) {
+	dir := t.TempDir()
+	for path, src := range map[string]string{
+		"go.mod":      "module example.com/m\n\ngo 1.24\n",
+		"a/a.go":      "package a\n\nfunc Max(xs []int) int {\n\tbest := 0\n\tfor i, x := range xs {\n\t\tif i == 0 || x > best {\n\t\t\tbest = x\n\t\t}\n\t}\n\treturn best\n}\n",
+		"a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestMax(t *testing.T) {\n\tif Max([]int{1, 3, 2}) != 3 {\n\t\tt.Fatal()\n\t}\n}\n",
+		"b/b.go":      "package b\n\nfunc Neg(x int) int { return -x }\n",
+		"model.sh": `prompt=$(cat)
+case $prompt in
+*"Neg of package"*) echo "out of credit" >&2; exit 3 ;;
+*"undefined: worst"*) echo '[{"line": 5, "original": "range xs", "replacement": "range xs[1:]"}, {"line": 6, "original": "i == 0 || x > best", "replacement": "i < 0 || x > best", "description": "all negative input gives 0"}]' ;;
+*) echo '[{"line": 7, "original": "best = x", "replacement": "worst = x", "description": "wrong name"}]' ;;
+esac
+`,
+		"mutrim.extra.json": `[{"file": "gone/gone.go", "original": "x", "replacement": "y"}, {"file": "a/a.go", "func": "Max", "original": "best + 1", "replacement": "best"}]`,
+	} {
+		path = filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+
+	// Without a command the prompts are printed and the file is left alone.
+	var stdout, stderr bytes.Buffer
+	if err := run(t.Context(), []string{"propose", "-n", "1", "./..."}, &stdout, &stderr); err != nil {
+		t.Fatalf("propose: %v\n%s", err, stderr.String())
+	}
+	var reqs []propose.Request
+	if err := json.Unmarshal(stdout.Bytes(), &reqs); err != nil {
+		t.Fatal(err)
+	}
+	if len(reqs) != 2 || reqs[0].File != "a/a.go" || reqs[0].Func != "Max" || reqs[0].Want != 1 || !strings.Contains(reqs[0].Prompt, "3| func Max(") {
+		t.Errorf("requests = %+v", reqs)
+	}
+	if extras, err := readExtras("mutrim.extra.json"); err != nil || len(extras) != 2 {
+		t.Errorf("the dry run changed the file: %v %v", extras, err)
+	}
+
+	stdout.Reset()
+	err := run(t.Context(), []string{"propose", "-n", "1", "-cmd", "sh model.sh", "./..."}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "1 of 2 functions failed") || !strings.Contains(err.Error(), "out of credit") {
+		t.Fatalf("the failing command must be reported, got %v", err)
+	}
+	var out proposeOutput
+	if uerr := json.Unmarshal(stdout.Bytes(), &out); uerr != nil {
+		t.Fatal(uerr)
+	}
+	if out.Functions != 2 || out.Kept != 1 || out.Entries != 2 || len(out.Rejected) != 2 || len(out.Stale) != 1 || len(out.Failed) != 1 || out.Failed[0].Func != "Neg" {
+		t.Errorf("output = %+v\n%s", out, stderr.String())
+	}
+	extras, err := readExtras("mutrim.extra.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []mutator.Extra{
+		{File: "a/a.go", Func: "Max", Original: "i == 0 || x > best", Replacement: "i < 0 || x > best", Description: "all negative input gives 0"},
+		{File: "gone/gone.go", Original: "x", Replacement: "y"},
+	}
+	if !slices.Equal(extras, want) {
+		t.Errorf("entries = %+v, want %+v", extras, want)
+	}
+
+	stdout.Reset()
+	if err := run(t.Context(), []string{"propose", "-n", "1", "-cmd", "exit 1", "./a"}, &stdout, &stderr); err != nil {
+		t.Errorf("a function with its entries must not be asked about: %v", err)
+	}
+
+	stdout.Reset()
+	if err := run(t.Context(), []string{"test", "-extra", "mutrim.extra.json", "./a"}, &stdout, &stderr); err != nil {
+		t.Fatalf("test -extra: %v\n%s", err, stderr.String())
+	}
+	var rep runner.Report
+	if err := readJSON(".mutrim/example.com/m/a/report.json", &rep); err != nil {
+		t.Fatal(err)
+	}
+	var mutants []mutator.Mutant
+	if err := readJSON(".mutrim/example.com/m/a/mutants.json", &mutants); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(mutants, func(m mutator.Mutant) bool { return m.Operator == mutator.ExtraOperator })
+	if i < 0 {
+		t.Fatal("no extra mutant")
+	}
+	j := slices.IndexFunc(rep.Results, func(r runner.Result) bool { return r.MutantID == mutants[i].ID })
+	if j < 0 || rep.Results[j].Status != runner.Lived && rep.Results[j].Status != runner.SuspectEquivalent {
+		t.Errorf("no test has a negative input, so the mutant must survive: %+v", rep.Results)
 	}
 }
 

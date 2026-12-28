@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -47,8 +48,8 @@ type Extra struct {
 	Func string `json:"func,omitempty"`
 	// Line and Col narrow the search to the expression or statement that
 	// starts there; zero matches any.
-	Line int `json:"line,omitempty"`
-	Col  int `json:"col,omitempty"`
+	Line int `json:"line,omitzero"`
+	Col  int `json:"col,omitzero"`
 	// Original is the source text of the replaced expression or
 	// statement. Spacing and line breaks need not match the file.
 	Original string `json:"original"`
@@ -61,17 +62,92 @@ type Extra struct {
 	Description string `json:"description,omitempty"`
 }
 
-// PackageExtras splits extras into the entries naming a file of pkg and
-// the rest, for the packages of a multi-package gen run.
-func PackageExtras(pkg *packages.Package, extras []Extra) (mine, rest []Extra) {
+// ErrAmbiguous is the ExtraError of an entry whose original stands more
+// than once where it may.
+var ErrAmbiguous = errors.New("give line and col, or a larger original")
+
+// ExtraError says why GenerateExtra made no mutant of an entry.
+type ExtraError struct {
+	Index int // of the entry in the extras given
+	Extra Extra
+	Err   error
+}
+
+func (e *ExtraError) Error() string {
+	return fmt.Sprintf("extra %d (%s: %s): %v", e.Index, e.Extra.File, e.Extra.Original, e.Err)
+}
+
+func (e *ExtraError) Unwrap() error { return e.Err }
+
+// SplitExtras assigns each entry to the package holding its file, and
+// returns those of no package in rest. A path relative to the module's root
+// names that file, whether or not its package is among pkgs; any other goes
+// to the first package with a file it is a trailing part of.
+func SplitExtras(pkgs []*packages.Package, extras []Extra) (byPkg map[*packages.Package][]Extra, rest []Extra) {
+	byPkg = map[*packages.Package][]Extra{}
 	for _, e := range extras {
-		if extraFile(pkg, e.File) != nil {
-			mine = append(mine, e)
-		} else {
+		i := slices.IndexFunc(pkgs, func(p *packages.Package) bool {
+			return slices.ContainsFunc(p.GoFiles, func(f string) bool { return ModulePath(p, f) == e.File })
+		})
+		if i < 0 {
+			i = slices.IndexFunc(pkgs, func(p *packages.Package) bool {
+				if p.Module != nil {
+					if _, err := os.Stat(filepath.Join(p.Module.Dir, filepath.FromSlash(e.File))); err == nil {
+						return false // a file of a package not loaded
+					}
+				}
+				return extraFile(p, e.File) != nil
+			})
+		}
+		if i < 0 {
 			rest = append(rest, e)
+			continue
+		}
+		byPkg[pkgs[i]] = append(byPkg[pkgs[i]], e)
+	}
+	return byPkg, rest
+}
+
+// ModulePath spells file, a source of pkg, relative to the module's root
+// with forward slashes: an Extra.File that names it on every machine. It is
+// file itself when pkg has no module (LoadFiles).
+func ModulePath(pkg *packages.Package, file string) string {
+	if pkg.Module != nil {
+		if rel, err := filepath.Rel(pkg.Module.Dir, file); err == nil {
+			file = rel
 		}
 	}
-	return mine, rest
+	return filepath.ToSlash(file)
+}
+
+// CheckExtras reports, per entry, why a run would not execute it: it names
+// no single site, does not compile, changes nothing, repeats a mutant of
+// generated or an earlier entry, or is disabled in the source. The error is
+// nil for an entry that makes a mutant.
+func CheckExtras(pkg *packages.Package, generated []Mutant, extras []Extra) []error {
+	verdicts := make([]error, len(extras))
+	mutants, errs := GenerateExtra(pkg, generated, extras, Options{TypeCheck: true})
+	for _, err := range errs {
+		if e, ok := errors.AsType[*ExtraError](err); ok {
+			verdicts[e.Index] = e.Err
+		}
+	}
+	for i := range verdicts {
+		if verdicts[i] != nil {
+			continue
+		}
+		m := mutants[0] // the other entries made one mutant each, in order
+		mutants = mutants[1:]
+		switch {
+		case !m.Viable:
+			verdicts[i] = errors.New(m.Reason)
+		case m.Equivalent != "":
+			verdicts[i] = errors.New("the replacement changes nothing")
+		case m.Ignored != "":
+			verdicts[i] = errors.New(strings.TrimSpace(m.Ignored + " " + m.Reason))
+		}
+	}
+	return verdicts
 }
 
 // extraFile returns the mutable file of pkg that name designates, or nil.
@@ -110,7 +186,7 @@ func GenerateExtra(pkg *packages.Package, generated []Mutant, extras []Extra, op
 			}
 		}
 		if err != nil {
-			errs = append(errs, extraError(i, e, err))
+			errs = append(errs, &ExtraError{Index: i, Extra: e, Err: err})
 			continue
 		}
 		en.index = i
@@ -127,7 +203,7 @@ func GenerateExtra(pkg *packages.Package, generated []Mutant, extras []Extra, op
 		}
 		for _, decl := range f.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
-				op.funcs[fn.Body] = funcName(fn)
+				op.funcs[fn.Body] = FuncName(fn)
 			}
 		}
 		dis[f] = parseDisables(pkg.Fset, f)
@@ -136,7 +212,9 @@ func GenerateExtra(pkg *packages.Package, generated []Mutant, extras []Extra, op
 
 	found := map[*extraEntry][]site{}
 	for i, s := range sites {
-		found[op.order[i]] = append(found[op.order[i]], s)
+		en := op.order[i]
+		s.key = en.key // the description is free text
+		found[en] = append(found[en], s)
 	}
 	b := newBuilder(pkg, opts, dis)
 	d := newDedup(pkg.Fset, generated)
@@ -144,10 +222,10 @@ func GenerateExtra(pkg *packages.Package, generated []Mutant, extras []Extra, op
 	for _, en := range op.entries {
 		switch n := len(found[en]); {
 		case n == 0:
-			errs = append(errs, extraError(en.index, en.Extra, errors.New("original not found")))
+			errs = append(errs, &ExtraError{Index: en.index, Extra: en.Extra, Err: errors.New("original not found")})
 			continue
 		case n > 1:
-			errs = append(errs, extraError(en.index, en.Extra, fmt.Errorf("original matches %d sites; give line and col", n)))
+			errs = append(errs, &ExtraError{Index: en.index, Extra: en.Extra, Err: fmt.Errorf("original matches %d sites; %w", n, ErrAmbiguous)})
 			continue
 		}
 		m, err := b.mutant(found[en][0])
@@ -158,10 +236,6 @@ func GenerateExtra(pkg *packages.Package, generated []Mutant, extras []Extra, op
 		mutants = append(mutants, m)
 	}
 	return mutants, errs
-}
-
-func extraError(i int, e Extra, err error) error {
-	return fmt.Errorf("extra %d (%s: %s): %w", i, e.File, e.Original, err)
 }
 
 // extraEntry is an Extra with its original parsed.
@@ -267,10 +341,10 @@ func (o *extraOp) Sites(ctx *Context, n ast.Node) []Site {
 			continue
 		}
 		var s Site
-		if en.expr {
-			s = o.exprSite(ctx, en, n.(ast.Expr), parent)
+		if stmt, ok := n.(ast.Stmt); ok {
+			s = o.stmtSite(en, stmt, parent)
 		} else {
-			s = o.stmtSite(en, n.(ast.Stmt), parent)
+			s = o.exprSite(ctx, en, n.(ast.Expr), parent)
 		}
 		out = append(out, s)
 		o.order = append(o.order, en)
@@ -280,9 +354,14 @@ func (o *extraOp) Sites(ctx *Context, n ast.Node) []Site {
 
 // at reports whether n may be the site of en, save for its text: the
 // file, function, position and kind of node match, and an expression is
-// a value.
+// a value. An expression that is a whole statement, a call, is replaced as
+// that statement, since it may have no value or several.
 func (o *extraOp) at(ctx *Context, en *extraEntry, n ast.Node) bool {
-	if reflect.TypeOf(n) != reflect.TypeOf(en.orig) {
+	node := n
+	if s, ok := n.(*ast.ExprStmt); ok && en.expr && inStmtList(ctx.parent(1)) {
+		node = s.X
+	}
+	if reflect.TypeOf(node) != reflect.TypeOf(en.orig) {
 		return false
 	}
 	pos := ctx.Fset.Position(n.Pos())
@@ -293,9 +372,25 @@ func (o *extraOp) at(ctx *Context, en *extraEntry, n ast.Node) bool {
 		return false
 	}
 	if e, ok := n.(ast.Expr); ok {
+		switch ctx.parent(1).(type) {
+		case *ast.ExprStmt:
+			if inStmtList(ctx.parent(2)) {
+				return false
+			}
+		case *ast.DeferStmt, *ast.GoStmt:
+			return false // only a call can stand here, and a closure would evaluate its arguments late
+		}
 		return ctx.Info.Types[e].IsValue()
 	}
 	return ctx.stmtSlot(n.(ast.Stmt)) != nil
+}
+
+func inStmtList(parent ast.Node) bool {
+	switch parent.(type) {
+	case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
+		return true
+	}
+	return false
 }
 
 // exprSite replaces an expression. Schemata spell it
@@ -306,6 +401,17 @@ func (o *extraOp) exprSite(ctx *Context, en *extraEntry, e ast.Expr, parent ast.
 	repl, _ := en.replacement()
 	t, pos := resultType(ctx.Info.TypeOf(e)), e.Pos()
 	typ, lowerErr := exprLowering(ctx, en.file, e, t)
+	lowered := func(active, orig ast.Expr) ast.Node {
+		result, _ := parser.ParseExpr(typ)
+		stripPos(result)
+		return &ast.CallExpr{Fun: &ast.FuncLit{
+			Type: &ast.FuncType{Params: &ast.FieldList{}, Results: &ast.FieldList{List: []*ast.Field{{Type: result}}}},
+			Body: &ast.BlockStmt{List: []ast.Stmt{
+				&ast.IfStmt{Cond: active, Body: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{repl}}}}},
+				&ast.ReturnStmt{Results: []ast.Expr{orig}},
+			}},
+		}}
+	}
 	return Site{
 		Node:        e,
 		Description: en.description,
@@ -317,27 +423,19 @@ func (o *extraOp) exprSite(ctx *Context, en *extraEntry, e ast.Expr, parent ast.
 			}
 			info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
 			if err := types.CheckExpr(ctx.Fset, ctx.Pkg, pos, repl, info); err != nil {
-				return err
+				return typeError(err)
 			}
 			if got := info.Types[repl].Type; !types.AssignableTo(got, t) {
 				return fmt.Errorf("replacement has type %s, want %s", got, t)
 			}
-			return recheck(o.pkg)
+			return o.recheck(parent, repl, lowered(ast.NewIdent("true"), e))
 		},
 		Wraps: true,
 		Schemata: func(l *Lowering) ast.Node {
 			if lowerErr != nil {
 				return nil
 			}
-			result, _ := parser.ParseExpr(typ)
-			stripPos(result)
-			return &ast.CallExpr{Fun: &ast.FuncLit{
-				Type: &ast.FuncType{Params: &ast.FieldList{}, Results: &ast.FieldList{List: []*ast.Field{{Type: result}}}},
-				Body: &ast.BlockStmt{List: []ast.Stmt{
-					&ast.IfStmt{Cond: l.Active(), Body: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{repl}}}}},
-					&ast.ReturnStmt{Results: []ast.Expr{l.Expr()}},
-				}},
-			}}
+			return lowered(l.Active(), l.Expr())
 		},
 	}
 }
@@ -427,10 +525,20 @@ func addressed(ctx *Context, e ast.Expr) bool {
 // `if mut.Active(id) { repl } else { orig }`, so the statement must not
 // declare anything the statements after it use, nor carry a label.
 func (o *extraOp) stmtSite(en *extraEntry, s ast.Stmt, parent ast.Node) Site {
-	_, repl := en.replacement()
+	expr, repl := en.replacement()
+	if en.expr {
+		repl = []ast.Stmt{&ast.ExprStmt{X: expr}}
+	}
 	var applied ast.Stmt = &ast.BlockStmt{List: repl}
 	if len(repl) == 1 && !declares(repl[0]) {
 		applied = repl[0]
+	}
+	lowered := func(active ast.Expr, orig ast.Stmt) ast.Node {
+		return &ast.IfStmt{
+			Cond: active,
+			Body: &ast.BlockStmt{List: repl},
+			Else: &ast.BlockStmt{List: []ast.Stmt{orig}},
+		}
 	}
 	var lowerErr error
 	switch {
@@ -450,18 +558,14 @@ func (o *extraOp) stmtSite(en *extraEntry, s ast.Stmt, parent ast.Node) Site {
 			if lowerErr != nil {
 				return lowerErr
 			}
-			return recheck(o.pkg)
+			return o.recheck(parent, applied, lowered(ast.NewIdent("true"), s))
 		},
 		Wraps: true,
 		Schemata: func(l *Lowering) ast.Node {
 			if lowerErr != nil {
 				return nil
 			}
-			return &ast.IfStmt{
-				Cond: l.Active(),
-				Body: &ast.BlockStmt{List: repl},
-				Else: &ast.BlockStmt{List: []ast.Stmt{l.Stmt()}},
-			}
+			return lowered(l.Active(), l.Stmt())
 		},
 	}
 }
@@ -497,6 +601,22 @@ func replaceChild(parent, old, repl ast.Node) {
 	}, nil)
 }
 
+// recheck type-checks the package with the rewrite applied, and again with
+// the form it takes in the schemata in its place: that one may fail where
+// the rewrite alone does not, as a closure does where a constant or a
+// channel receive must stand, and it would break the build of every mutant.
+func (o *extraOp) recheck(parent, applied, lowered ast.Node) error {
+	if err := recheck(o.pkg); err != nil {
+		return err
+	}
+	replaceChild(parent, applied, lowered)
+	defer replaceChild(parent, lowered, applied)
+	if err := recheck(o.pkg); err != nil {
+		return fmt.Errorf("mutator: cannot be selected at run time: %w", err)
+	}
+	return nil
+}
+
 // recheck type-checks the package's syntax trees as they are now, against
 // the dependencies its first check imported.
 func recheck(pkg *packages.Package) error {
@@ -515,6 +635,15 @@ func recheck(pkg *packages.Package) error {
 		}),
 	}
 	_, err := conf.Check(pkg.PkgPath, pkg.Fset, pkg.Syntax, nil)
+	return typeError(err)
+}
+
+// typeError drops the position from an error inside a replacement, which
+// has none.
+func typeError(err error) error {
+	if e, ok := errors.AsType[types.Error](err); ok && !e.Pos.IsValid() {
+		return errors.New(e.Msg)
+	}
 	return err
 }
 
@@ -550,7 +679,9 @@ func canonical(fset *token.FileSet, n ast.Node) string {
 	}
 	var out []byte
 	space := false
-	for _, c := range buf.Bytes() {
+	src := buf.Bytes()
+	for i := 0; i < len(src); i++ {
+		c := src[i]
 		if c == ' ' || c == '\t' || c == '\n' {
 			space = true
 			continue
@@ -563,6 +694,17 @@ func canonical(fset *token.FileSet, n ast.Node) string {
 			out = out[:len(out)-1]
 		}
 		out = append(out, c)
+		if c == '"' || c == '\'' || c == '`' { // a literal is kept as it is
+			for i++; i < len(src); i++ {
+				out = append(out, src[i])
+				if src[i] == '\\' && c != '`' {
+					i++
+					out = append(out, src[i])
+				} else if src[i] == c {
+					break
+				}
+			}
+		}
 	}
 	return string(out)
 }
@@ -608,7 +750,7 @@ func (d *dedup) mark(m *Mutant) {
 				seen[text] = cmp.Or(seen[text], g.ID)
 			}
 		}
-		d.seen[fn], d.orig[fn] = seen, canonical(d.fset, fn)
+		d.seen[fn], d.orig[fn] = seen, d.text(fn)
 	}
 	text := d.applied(m.site)
 	switch {
@@ -625,5 +767,13 @@ func (d *dedup) mark(m *Mutant) {
 func (d *dedup) applied(s site) string {
 	s.Apply()
 	defer s.Undo()
-	return canonical(d.fset, s.fn)
+	return d.text(s.fn)
+}
+
+// text is the canonical text of fn without its doc comment, whose quotes
+// open no literal.
+func (d *dedup) text(fn *ast.FuncDecl) string {
+	bare := *fn
+	bare.Doc = nil
+	return canonical(d.fset, &bare)
 }

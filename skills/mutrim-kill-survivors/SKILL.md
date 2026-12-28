@@ -16,6 +16,9 @@ mutrim export-survivors -mutants .mutrim/<import path>/mutants.json -srcs ./path
   -o survivors.json .mutrim/<import path>/report.json
 ```
 
+When the repository has a `mutrim.extra.json`, pass it to `mutrim test` with `-extra`, here and
+in step 3.
+
 Each entry has the mutant's `diff`, the source of its function (`func_source`), the tests
 reaching it with their source, a `gap` and a `hint`.
 

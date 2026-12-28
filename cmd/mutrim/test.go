@@ -147,7 +147,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		}
 	}
 
-	extras, err := readExtras(*extraPath)
+	proposed, err := readExtras(*extraPath)
 	if err != nil {
 		return err
 	}
@@ -155,11 +155,10 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
+	extras, unplaced := mutator.SplitExtras(pkgs, proposed)
 	var units []*testUnit
 	for _, pkg := range pkgs {
-		var mine []mutator.Extra
-		mine, extras = mutator.PackageExtras(pkg, extras)
-		u, err := genUnit(pkg, *out, mutator.Options{Operators: ops, TypeCheck: true, Diff: mutator.DiffStmt, Critical: critical}, mine, stderr)
+		u, err := genUnit(pkg, *out, mutator.Options{Operators: ops, TypeCheck: true, Diff: mutator.DiffStmt, Critical: critical}, extras[pkg], stderr)
 		if err != nil {
 			return err
 		}
@@ -169,7 +168,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		}
 		units = append(units, u)
 	}
-	for _, e := range extras {
+	for _, e := range unplaced {
 		_, _ = fmt.Fprintf(stderr, "mutrim: test -extra: %s: no loaded package has this file\n", e.File)
 	}
 	if len(units) == 0 {

@@ -20,6 +20,15 @@ The minimizer also takes TypeScript and Rust suites: `mutrim import` reads Stryk
 cargo-mutants, Istanbul / llvm-cov per-test coverage and JUnit into files `mutrim minimize`
 accepts (see [Other languages](https://illumination-k.github.io/mutrim/guides/other-languages/)).
 
+`mutrim propose` has a language model propose mutants that look like real bugs, through any
+command that answers a prompt, and keeps the usable ones in a file you commit (see
+[External mutants](https://illumination-k.github.io/mutrim/guides/external-mutants/)):
+
+```bash
+mutrim propose -cmd 'claude -p --tools ""' -in-diff origin/main ./...
+mutrim test -extra mutrim.extra.json ./...
+```
+
 ## Usage (non-Bazel dev loop)
 
 ```bash

@@ -85,6 +85,7 @@ The tool lives in this repo; it is consumed from a separate Bazel monorepo via
 | `runner`   | Per-test trace run, re-exec a test binary per mutant against the tests reaching it, other packages' test binaries (`-extra-test`), subtest rows (`-subtests`), confirmation reruns (`-confirm-kills` / `-confirm-baseline`), failing tests skipped (`-skip-failing`), sharding, random sampling (`-sample`), `-jobs` parallel processes, `report.json`, incremental | `mutator` (for `Mutant`)            |
 | `criteria` | `Criterion` interface with `SiteCoverage` / `BlockCoverage` / `Mutation` implementations, `Mutation.Dominators`; `Compose` → weighted test × requirement `Matrix`                                                                                                                                                                                                   | `bits-and-blooms/bitset`            |
 | `minimize` | Weighted greedy set cover, subsumption per redundant test, essential/unique reporting (`Exclusives`), protection rules (name regexp, `//mutrim:keep` tag)                                                                                                                                                                                                           | `criteria`, `bitset`, `go/parser`   |
+| `propose`  | Prompts asking a language model for mutants of a function, and the check of its answers into `Extra` entries (`mutrim propose`). Knows no model: the CLI runs the user's command                                                                                                                                                                                    | `mutator`                           |
 | `report`   | Export a run: Stryker `mutation-testing-report-schema` v2 JSON, its single-file HTML viewer, GitHub Actions annotations, survivors with their sources (`ExportSurvivors`). Bazel-independent                                                                                                                                                                        | `mutator`, `runner`                 |
 | `ingest`   | Other languages' tool output into observations (rows of `sites` / `blocks` / `kills` by test name) for `minimize`: Stryker JSON, cargo-mutants `mutants.out` (libtest / nextest logs), Istanbul `coverage-final.json`, llvm-cov JSON export (lines, Rust demangling for `-exclude-fn`), JUnit durations; cargo-mutants places mutants for weak spots                | stdlib only                         |
 
@@ -168,12 +169,19 @@ overlay (`mut.Source`, `Lower`'s runtime path), so the target's `go.mod` never c
 - External mutants (issue #63, opt-in): `gen -extra` / `test -extra` read
   `[{file, func, line, col, original, replacement, description}]`, find the site by its
   canonical source text, and make each an `extra` mutant (`mutator.GenerateExtra`, run
-  after `Generate` on the same trees and before `Lower`). The check re-checks the whole
-  package with the rewrite applied (`recheck`), not just the expression; a failure is
+  after `Generate` on the same trees and before `Lower`). A module-relative `file` names one
+  file (`SplitExtras`); the ID hashes the rewrite, not the description. The check re-checks the whole
+  package with the rewrite applied, then in its schemata form (`extraOp.recheck`), since one entry
+  that breaks the build breaks every mutant's; a failure is
   `viable: false` with the error in `reason`. A rewrite another mutant makes (the function
   prints the same) is ignored as `duplicate`. Expressions lower to a closure spelling the
-  result type, statements to `if mut.Active(id) { repl } else { orig }`. mutrim calls no
-  model.
+  result type, statements to `if mut.Active(id) { repl } else { orig }`.
+- `mutrim propose` fills that file from a language model: per function, a prompt (`propose`)
+  goes to `-cmd`, any shell command, and what `CheckExtras` accepts of the answer is added to
+  `mutrim.extra.json`; rejections go back in a second round, entries that stopped applying are
+  taken out, and a function with `-n` entries is not asked again. mutrim itself holds no SDK, model
+  name or key, and only this command reaches a model: the file is committed, so `gen`, `test`
+  and the Bazel action (`extra` attribute) stay reproducible and offline.
 - Every mutant has a class (`mutator.Class*`, `class` in `mutants.json` and `report.json`):
   its operator's (`errpath`, `concurrency`, else `default`) unless the site sets
   `Site.Class`, as a `return` result → `nil` and a forced nil check (`condition`) do for
@@ -403,6 +411,7 @@ it left out may have changed the verdicts, so a redundant test is weaker under i
 - User documentation is the Astro Starlight site in `docs/` (pnpm, `MISE_ENV=docs`), in English
   (`docs/src/content/docs/`) and Japanese (its `ja/` mirror; update both together), published to GitHub Pages by `.github/workflows/docs.yml`; keep
   `README.md` to a short overview that links there.
+- `mutrim.extra.json` and `mutrim.accepted.json` are source files, committed with the code.
 - Generated artifacts (`mutants.json`, `report.json`, `mutation-report.json`, coverage
   matrices) are never committed.
 - Output on stdout is JSON only; logs go to stderr.

@@ -16,9 +16,10 @@ run = [
 ]
 
 [tasks."test:bazel"]
-description = "Build everything and run the Bazel tests, including examples/; check a cpu:N tag reaches no build action"
+description = "Build everything and run the Bazel tests, including examples/; check the extra attribute adds mutants and a cpu:N tag reaches no build action"
 run = [
   "bazel test //...",
+  "grep -q '\"operator\": \"extra\"' bazel-bin/examples/calc/mutant_calc.mutants.json",
   "! bazel aquery 'mnemonic(\"GoCompilePkg|RunNogo|GoLink\", //examples/calc:all)' --output=text | grep -F 'cpu:'",
 ]
 

@@ -26,6 +26,7 @@ mutation_test(
     confirm_kills = 3,                     # optional; `mutrim run -confirm-kills`
     confirm_baseline = 3,                  # optional; `mutrim run -confirm-baseline`
     skip_failing = True,                   # optional; `mutrim run -skip-failing`
+    extra = "mutrim.extra.json",           # optional; `mutrim gen -extra`, see External mutants
     extra_tests = ["//app:app_test"],      # optional; `mutrim run -extra-test`
     threshold = 0.8,                       # optional; `mutrim run -threshold`
     sample = 0.2,                          # optional; `mutrim run -sample`
@@ -45,7 +46,10 @@ to the test's undeclared outputs (`bazel-testlogs/pkg/mutant_calc/test.outputs/`
 directory per shard; pass the shards' reports together to `mutrim minimize` or
 `mutrim report` for a whole-package verdict). Mutants are generated
 hermetically: the rule type-checks the library against the export data rules_go compiled for
-its dependencies, so no `go` command runs inside the sandbox. `extra_tests` names the
+its dependencies, so no `go` command runs inside the sandbox. `extra` adds the mutants of a committed file
+([`mutrim propose`](../external-mutants/) writes it), so no model is called in a build either; keep
+one per package (`mutrim propose -o pkg/mutrim.extra.json ./pkg`), since changing it
+regenerates the mutants of every package that reads it. `extra_tests` names the
 `go_test`s of packages importing the library: each is relinked against the schemata library
 (`mutant_calc_extra0`, ...), recompiling every package between the test and the library as
 `go_test` itself does for external tests, and its tests run against the mutants too; the

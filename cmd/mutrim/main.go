@@ -79,6 +79,12 @@ commands:
             and every block traced, which -blocks lists;
             -importpath type-checks the given files from export data
             (Bazel mode)
+  propose   have a language model propose mutants that look like real bugs:
+            -cmd is any command answering a prompt on stdin (mutrim itself
+            calls no model), asked per function, -in-diff only about the
+            changed ones; the proposals that compile and repeat no other
+            mutant are added to mutrim.extra.json, the input of gen -extra
+            and test -extra; without -cmd it prints the prompts
   overlay   write one mutant and print a go build -overlay file for it;
             -operators must match the gen run the mutant comes from
   run       execute a schemata test binary once per mutant, against the
@@ -162,6 +168,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runExportSurvivors(args[1:], stdout, stderr)
 	case "accept":
 		return runAccept(args[1:], stderr)
+	case "propose":
+		return runPropose(ctx, args[1:], stdout, stderr)
 	case "select-tests":
 		return runSelectTests(args[1:], stdout, stderr)
 	case "test":
@@ -216,7 +224,7 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	extras, err := readExtras(*extraPath)
+	proposed, err := readExtras(*extraPath)
 	if err != nil {
 		return err
 	}
@@ -242,14 +250,13 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 	}
+	extras, unplaced := mutator.SplitExtras(pkgs, proposed)
 	mutants, blocks := []mutator.Mutant{}, []mutator.Block{}
 	overlay := mutator.Overlay{Replace: map[string]string{}}
 	for _, pkg := range pkgs {
 		opts := mutator.Options{Operators: ops, TypeCheck: !*noCheck, Filter: filter, Diff: diff, Critical: critical}
 		ms := mutator.Generate(pkg, opts)
-		var mine []mutator.Extra
-		mine, extras = mutator.PackageExtras(pkg, extras)
-		ms = append(ms, generateExtra(pkg, ms, mine, opts, stderr)...)
+		ms = append(ms, generateExtra(pkg, ms, extras[pkg], opts, stderr)...)
 		bs := mutator.Blocks(pkg)
 		if *schemata != "" {
 			if err := writeSchemata(*schemata, pkg, ms, bs, mutator.RuntimePath, &overlay); err != nil {
@@ -259,7 +266,7 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 		mutants = append(mutants, ms...)
 		blocks = append(blocks, bs...)
 	}
-	for _, e := range extras {
+	for _, e := range unplaced {
 		_, _ = fmt.Fprintf(stderr, "mutrim: gen -extra: %s: no loaded package has this file\n", e.File)
 	}
 	if *schemata != "" {
