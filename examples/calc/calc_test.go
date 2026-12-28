@@ -31,6 +31,14 @@ func TestClamp(t *testing.T) {
 	}
 }
 
+// A range of one value is no special case. The extra mutant that makes it one
+// survives the table above.
+func TestClampToOneValue(t *testing.T) {
+	if got := Clamp(5, 3, 3); got != 3 {
+		t.Errorf("Clamp(5, 3, 3) = %d, want 3", got)
+	}
+}
+
 func TestSum(t *testing.T) {
 	if Sum() != 0 || Sum(1, 2, 3) != 6 {
 		t.Error("Sum")

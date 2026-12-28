@@ -147,6 +147,9 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		}
 	}
 
+	if *extraPath == "" && len(ops) == 0 {
+		return errors.New("test: -operators extra needs -extra")
+	}
 	proposed, err := readExtras(*extraPath)
 	if err != nil {
 		return err
@@ -253,7 +256,9 @@ func genUnit(pkg *packages.Package, out string, opts mutator.Options, extras []m
 		return nil, err
 	}
 	u.mutants = mutator.Generate(pkg, opts)
-	u.mutants = append(u.mutants, generateExtra(pkg, u.mutants, extras, opts, stderr)...)
+	es, errs := mutator.GenerateExtra(pkg, u.mutants, extras, opts)
+	logExtras(stderr, errs)
+	u.mutants = append(u.mutants, es...)
 	blocks := mutator.Blocks(pkg)
 	schemata := filepath.Join(u.dir, "schemata")
 	overlay := mutator.Overlay{Replace: map[string]string{}}

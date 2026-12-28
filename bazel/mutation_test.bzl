@@ -69,6 +69,8 @@ def _mutrim_schemata_impl(ctx):
         args.add("-no-arid")
     if ctx.file.extra:
         args.add("-extra", ctx.file.extra)
+    if ctx.attr.extra_strict:
+        args.add("-extra-strict")
     args.add("-schemata", overlay.dirname)
     args.add("-blocks", ctx.outputs.blocks)
     args.add("-o", ctx.outputs.mutants)
@@ -158,6 +160,9 @@ matching call and of its arguments are ignored (`mutrim gen -arid`).""",
         "extra": attr.label(
             allow_single_file = [".json"],
             doc = "Externally proposed mutants to add (`mutrim gen -extra`), as `mutrim propose` writes them.",
+        ),
+        "extra_strict": attr.bool(
+            doc = "Fails the build when an entry of `extra` makes no mutant that runs (`mutrim gen -extra-strict`).",
         ),
         "no_arid": attr.bool(
             doc = """Turns the built-in arid rules off; `arid` still applies
@@ -405,6 +410,7 @@ def mutation_test(
         no_arid = False,
         critical = [],
         extra = None,
+        extra_strict = False,
         accept = None,
         subtests = False,
         confirm_kills = 1,
@@ -529,6 +535,14 @@ def mutation_test(
             added to the generated ones (`mutrim gen -extra`). It is a source
             file: no model is called during the build. Keep one per package,
             since a change of it regenerates every package reading it.
+            `operators = ["extra"]` runs its mutants alone.
+        extra_strict: fails the build when an entry of `extra` makes no
+            mutant that runs, because its code is gone, it does not compile
+            or another mutant or a filter leaves it out
+            (`mutrim gen -extra-strict`). With `operators = ["extra"]`,
+            `threshold = 1.0` and `count_suspect`, the file is a list of
+            bugs the tests must keep catching, and an entry cannot drop
+            out of it unnoticed.
         accept: an accept file (`mutrim accept`, usually
             `mutrim.accepted.json`): its survivors are `ACCEPTED`, out of every
             score and of the critical check (`mutrim run -accept`).
@@ -616,6 +630,7 @@ def mutation_test(
         no_arid = no_arid,
         critical = critical,
         extra = extra,
+        extra_strict = extra_strict,
         testonly = True,
         visibility = ["//visibility:private"],
     )

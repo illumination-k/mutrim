@@ -550,12 +550,15 @@ func TestCommandErrors(t *testing.T) {
 		"gen bad files glob":         {"gen", "-files", "[-]", fixture},
 		"gen bad exclude files":      {"gen", "-exclude-files", "(", fixture},
 		"gen bad exclude re":         {"gen", "-exclude-re", "(", fixture},
+		"gen extra without a file":   {"gen", "-operators", "extra", fixture},
+		"gen strict without a file":  {"gen", "-extra-strict", fixture},
 		"gen bad arid":               {"gen", "-arid", "[-]", fixture},
 		"gen unwritable output":      {"gen", "-o", notADir, fixture},
 		"gen unwritable schemata":    {"gen", "-schemata", notADir, fixture},
 		"test bad flag":              {"test", "-bogus"},
 		"test bad threshold":         {"test", "-threshold", "2", fixture},
 		"test bad report format":     {"test", "-report", "bogus", fixture},
+		"test extra without a file":  {"test", "-operators", "extra", fixture},
 		"test bad operators":         {"test", "-operators", "bogus", fixture},
 		"test bad package":           {"test", "-out", dir, "./does/not/exist"},
 		"test no tests":              {"test", "-out", dir, "../../mutator/testdata/broken"},
@@ -1193,6 +1196,54 @@ func TestTest(t *testing.T) {
 	}
 	if reg := out.Regressions; reg == nil || len(reg.Mutants) == 0 || reg.Mutants[0].Was != runner.Killed || len(reg.Mutants[0].Missing) != 0 {
 		t.Errorf("regressions = %+v, want the lost boundary kill, its killer still present", reg)
+	}
+}
+
+// Under -extra-strict each entry that would not run fails gen, whatever keeps
+// it out, and a file whose entries all run passes.
+func TestGenExtraStrict(t *testing.T) {
+	const extraFixture = "../../mutator/testdata/extra"
+	good := mutator.Extra{File: "extra.go", Func: "Words", Original: "n++", Replacement: "n += 2"}
+	for name, tc := range map[string]struct {
+		extra mutator.Extra
+		args  []string
+		want  string // in the error; empty is none
+	}{
+		"runs":         {extra: good, args: []string{"-operators", "extra"}},
+		"stale":        {extra: mutator.Extra{File: "extra.go", Original: "y + 1", Replacement: "y"}, want: "original not found"},
+		"no such file": {extra: mutator.Extra{File: "gone.go", Original: "x", Replacement: "y"}, want: "no loaded package has this file"},
+		"not compiling": {
+			extra: mutator.Extra{File: "extra.go", Func: "Words", Original: "n++", Replacement: "m := 1"}, want: "declared and not used",
+		},
+		"identical": {extra: mutator.Extra{File: "extra.go", Func: "Clamp", Original: "x < lo", Replacement: "x<lo"}, want: "changes nothing"},
+		"duplicate": {extra: mutator.Extra{File: "extra.go", Func: "Clamp", Original: "x > hi", Replacement: "x >= hi"}, want: "duplicate"},
+		"filtered":  {extra: good, args: []string{"-match", "^Clamp$"}, want: "match"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			extraPath := filepath.Join(dir, "extra.json")
+			if err := writeJSON(extraPath, nil, []mutator.Extra{tc.extra}); err != nil {
+				t.Fatal(err)
+			}
+			args := slices.Concat([]string{"gen", "-extra", extraPath, "-schemata", dir, "-o", filepath.Join(dir, "mutants.json")}, tc.args, []string{extraFixture})
+			var stdout, stderr bytes.Buffer
+			if err := run(t.Context(), args, &stdout, &stderr); err != nil {
+				t.Fatalf("without -extra-strict: %v", err)
+			}
+			if tc.want == "" {
+				var mutants []mutator.Mutant
+				if err := readJSON(filepath.Join(dir, "mutants.json"), &mutants); err != nil {
+					t.Fatal(err)
+				}
+				if len(mutants) != 1 || mutants[0].Operator != mutator.ExtraOperator {
+					t.Errorf("-operators extra left other mutants in: %+v", mutants)
+				}
+			}
+			err := run(t.Context(), slices.Insert(args, 1, "-extra-strict"), &stdout, &stderr)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 

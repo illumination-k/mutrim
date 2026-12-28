@@ -29,6 +29,18 @@ mutation_test(
     threshold = 0.5,
 )
 
+# The proposals alone, as bugs the tests must keep catching.
+mutation_test(
+    name = "mutant_calc_extra",
+    srcs = ["calc_test.go"],
+    count_suspect = True,
+    embed = [":calc"],
+    extra = "mutrim.extra.json",
+    extra_strict = True,
+    operators = ["extra"],
+    threshold = 1.0,
+)
+
 # An extra test built with the race detector: its relink has to follow it.
 # The cpu tag stays on the runner: test:bazel checks no build action has it.
 mutation_test(

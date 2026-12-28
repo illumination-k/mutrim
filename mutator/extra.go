@@ -138,13 +138,8 @@ func CheckExtras(pkg *packages.Package, generated []Mutant, extras []Extra) []er
 		}
 		m := mutants[0] // the other entries made one mutant each, in order
 		mutants = mutants[1:]
-		switch {
-		case !m.Viable:
-			verdicts[i] = errors.New(m.Reason)
-		case m.Equivalent != "":
-			verdicts[i] = errors.New("the replacement changes nothing")
-		case m.Ignored != "":
-			verdicts[i] = errors.New(strings.TrimSpace(m.Ignored + " " + m.Reason))
+		if why := m.WhyNotRun(); why != "" {
+			verdicts[i] = errors.New(why)
 		}
 	}
 	return verdicts

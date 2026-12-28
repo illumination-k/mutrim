@@ -294,6 +294,19 @@ func (m Mutant) Excluded() bool {
 	return m.Ignored != "" || m.Equivalent != ""
 }
 
+// WhyNotRun says why a run leaves the mutant out, or "" when it executes it.
+func (m Mutant) WhyNotRun() string {
+	switch {
+	case !m.Viable:
+		return cmp.Or(m.Reason, "the schemata cannot embed it")
+	case m.Equivalent != "":
+		return "the replacement changes nothing"
+	case m.Ignored != "":
+		return strings.TrimSpace(m.Ignored + " " + m.Reason)
+	}
+	return ""
+}
+
 // mutantID hashes everything that identifies a mutant except its source
 // position, so that edits elsewhere in the file keep the ID stable.
 func mutantID(pkgPath string, s site) string {

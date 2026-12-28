@@ -41,7 +41,7 @@ const extraUsage = `JSON file of externally proposed mutants (an LLM's, or rewri
 	`from bug fixes): [{"file", "func", "line", "col", "original", "replacement", ` +
 	`"description"}], each type-checked, deduplicated against the generated mutants ` +
 	`and embedded as operator "extra"; an entry naming no single site is reported ` +
-	`on stderr and skipped`
+	`on stderr and skipped (-operators extra runs these mutants alone)`
 
 // criticalUsage documents the -critical flag of gen and test.
 const criticalUsage = `comma-separated globs matched like -files' (the path, its base name, the path relative to the working directory: "auth/*.go", "billing.go") ` +
@@ -202,6 +202,7 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 	tags := fs.String("tags", "", "comma-separated build tags (with -importpath)")
 	criticalFlag := fs.String("critical", "", criticalUsage)
 	extraPath := fs.String("extra", "", extraUsage)
+	extraStrict := fs.Bool("extra-strict", false, "fail when an entry of -extra makes no mutant that runs (its code is gone, it does not compile, another mutant or a filter leaves it out) instead of going on without it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -223,6 +224,9 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 	}.Compile()
 	if err != nil {
 		return err
+	}
+	if *extraPath == "" && (*extraStrict || len(ops) == 0) {
+		return errors.New("gen: -extra-strict and -operators extra need -extra")
 	}
 	proposed, err := readExtras(*extraPath)
 	if err != nil {
@@ -253,10 +257,12 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 	extras, unplaced := mutator.SplitExtras(pkgs, proposed)
 	mutants, blocks := []mutator.Mutant{}, []mutator.Block{}
 	overlay := mutator.Overlay{Replace: map[string]string{}}
+	var unused []error // why an entry of extras makes no mutant that runs
 	for _, pkg := range pkgs {
 		opts := mutator.Options{Operators: ops, TypeCheck: !*noCheck, Filter: filter, Diff: diff, Critical: critical}
 		ms := mutator.Generate(pkg, opts)
-		ms = append(ms, generateExtra(pkg, ms, extras[pkg], opts, stderr)...)
+		es, errs := mutator.GenerateExtra(pkg, ms, extras[pkg], opts)
+		ms, unused = append(ms, es...), append(unused, errs...)
 		bs := mutator.Blocks(pkg)
 		if *schemata != "" {
 			if err := writeSchemata(*schemata, pkg, ms, bs, mutator.RuntimePath, &overlay); err != nil {
@@ -267,8 +273,20 @@ func runGen(args []string, stdout, stderr io.Writer) error {
 		blocks = append(blocks, bs...)
 	}
 	for _, e := range unplaced {
-		_, _ = fmt.Fprintf(stderr, "mutrim: gen -extra: %s: no loaded package has this file\n", e.File)
+		unused = append(unused, fmt.Errorf("%s: no loaded package has this file", e.File))
 	}
+	if *extraStrict {
+		// After the lowering, which can still decline a mutant.
+		for _, m := range mutants {
+			if why := m.WhyNotRun(); m.Operator == mutator.ExtraOperator && why != "" {
+				unused = append(unused, fmt.Errorf("%s:%d %s %q: %s", m.File, m.Line, m.Func, m.Description, why))
+			}
+		}
+		if len(unused) > 0 {
+			return fmt.Errorf("gen: %d entries of %s do not run:\n%w", len(unused), *extraPath, errors.Join(unused...))
+		}
+	}
+	logExtras(stderr, unused)
 	if *schemata != "" {
 		if err := writeJSON(filepath.Join(*schemata, "overlay.json"), nil, overlay); err != nil {
 			return err
@@ -291,18 +309,12 @@ func readExtras(path string) ([]mutator.Extra, error) {
 	return extras, readJSON(path, &extras)
 }
 
-// generateExtra adds the extras of pkg to its generated mutants. An entry
-// naming no single site is reported on stderr, not fatal: externally
-// proposed mutants are often wrong.
-func generateExtra(pkg *packages.Package, generated []mutator.Mutant, extras []mutator.Extra, opts mutator.Options, stderr io.Writer) []mutator.Mutant {
-	if len(extras) == 0 {
-		return nil
-	}
-	ms, errs := mutator.GenerateExtra(pkg, generated, extras, opts)
+// logExtras reports the extras that name no single site, which are not
+// fatal without -extra-strict: externally proposed mutants are often wrong.
+func logExtras(stderr io.Writer, errs []error) {
 	for _, err := range errs {
-		_, _ = fmt.Fprintln(stderr, "mutrim: gen -extra:", err)
+		_, _ = fmt.Fprintln(stderr, "mutrim: -extra:", err)
 	}
-	return ms
 }
 
 // writeSchemata writes the complete package under dir/<import path>/:

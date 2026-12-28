@@ -214,8 +214,10 @@ type Site struct {
 // adds that operator, "default" adds DefaultOperators, and a name with a
 // leading "-" removes one, so "default,-constant" is every default but
 // constant. Operators outside DefaultOperators are opt-in and only a name
-// selects them. An empty spec is DefaultOperators. The result keeps the
-// order of AllOperators, so mutant listings do not depend on the spelling.
+// selects them. An empty spec is DefaultOperators. ExtraOperator selects
+// nothing itself, since its mutants come from GenerateExtra: alone, it leaves
+// only those. The result keeps the order of AllOperators, so mutant listings
+// do not depend on the spelling.
 func Operators(spec string) ([]Operator, error) {
 	if spec == "" {
 		return DefaultOperators, nil
@@ -232,19 +234,19 @@ func Operators(spec string) ([]Operator, error) {
 			for _, op := range DefaultOperators {
 				selected[op.Name()] = true
 			}
-		case byName[name] != nil:
+		case byName[name] != nil || name == ExtraOperator && !remove:
 			selected[name] = !remove
 		default:
-			return nil, fmt.Errorf("mutator: unknown operator %q (known: %s, default)", name, strings.Join(slices.Sorted(maps.Keys(byName)), ", "))
+			return nil, fmt.Errorf("mutator: unknown operator %q (known: %s, default, extra)", name, strings.Join(slices.Sorted(maps.Keys(byName)), ", "))
 		}
 	}
-	var ops []Operator
+	ops := []Operator{} // not nil, which Options reads as DefaultOperators
 	for _, op := range AllOperators {
 		if selected[op.Name()] {
 			ops = append(ops, op)
 		}
 	}
-	if len(ops) == 0 {
+	if len(ops) == 0 && !selected[ExtraOperator] {
 		return nil, fmt.Errorf("mutator: %q selects no operator", spec)
 	}
 	return ops, nil

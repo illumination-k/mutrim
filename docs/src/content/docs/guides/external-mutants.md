@@ -101,7 +101,7 @@ mutrim test -extra extra.json ./...   # the one-shot driver takes it too
   type-checked by re-checking the whole package with the rewrite in place, so an unused
   variable or a mismatched type is caught; a failing entry is `viable: false` with the
   error in `reason`. Entries that name no single site are reported on stderr and skipped,
-  never fatal.
+  fatal only with `-extra-strict`.
 - An entry whose rewrite a generated mutant (or an earlier entry) already makes is
   ignored as `duplicate`, with `reason` naming that mutant; one that changes nothing is
   `equivalent: "identical"`.
@@ -111,6 +111,33 @@ mutrim test -extra extra.json ./...   # the one-shot driver takes it too
   and a statement as `if mut.Active(id) { repl } else { orig }`, so only one side runs.
   The type check tries that form too. An expression that must be addressable or constant, whose type the file cannot name,
   or a statement that declares or carries a label is not viable.
+
+### Keep past bugs caught
+
+A bug worth breaking the code for once, to see the test fail, is worth an entry: the check
+can then be run again. For that use, run the file alone and let nothing drop out of it.
+
+```python
+mutation_test(
+    name = "mutant_calc_extra",
+    srcs = ["calc_test.go"],
+    embed = [":calc"],
+    count_suspect = True,
+    extra = "mutrim.extra.json",
+    extra_strict = True,
+    operators = ["extra"],
+    threshold = 1.0,
+)
+```
+
+- `operators = ["extra"]` (`-operators extra`) makes no rule-based mutant, so the threshold
+  counts the entries only.
+- `extra_strict` (`gen -extra-strict`) fails the build on an entry that makes no mutant to
+  run: its code is gone, it does not compile, it changes nothing, or another mutant or a
+  filter leaves it out. Otherwise a refactoring would take entries out of the check without
+  a word.
+- `count_suspect` makes a `SUSPECT_EQUIVALENT` entry a survivor, which the score leaves out
+  by default.
 
 ## Output: `export-survivors`
 
